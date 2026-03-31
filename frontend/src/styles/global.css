@@ -1,0 +1,145 @@
+/* 全局样式 — 简洁亮色主题 */
+
+:root {
+  --bg-primary: #f5f7fa;
+  --bg-secondary: #ffffff;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f9fafb;
+  --bg-input: #f5f7fa;
+  --border-color: #e5e7eb;
+  --border-light: #d1d5db;
+  --text-primary: #1f2937;
+  --text-secondary: #6b7280;
+  --text-muted: #9ca3af;
+  --accent-primary: #3b82f6;
+  --accent-secondary: #0ea5e9;
+  --accent-gradient: linear-gradient(135deg, #3b82f6, #0ea5e9);
+  --success: #16a34a;
+  --warning: #d97706;
+  --danger: #dc2626;
+  --info: #3b82f6;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body {
+  height: 100%;
+  font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+/* Element Plus 亮色微调 */
+.el-table {
+  --el-table-bg-color: var(--bg-card);
+  --el-table-tr-bg-color: var(--bg-card);
+  --el-table-header-bg-color: #f9fafb;
+  --el-table-row-hover-bg-color: #f3f6fc;
+  --el-table-border-color: var(--border-color);
+  --el-table-text-color: var(--text-primary);
+  --el-table-header-text-color: var(--text-secondary);
+  --el-table-current-row-bg-color: #f3f6fc;
+}
+.el-table th.el-table__cell {
+  text-align: center !important;
+  font-weight: 600 !important;
+}
+
+/* 表格斑马纹 */
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
+  background: #fafbfc !important;
+}
+
+.el-card {
+  --el-card-bg-color: var(--bg-card);
+  --el-card-border-color: var(--border-color);
+  border-radius: var(--radius-md);
+}
+
+.el-dialog {
+  --el-dialog-bg-color: var(--bg-card);
+  --el-dialog-border-radius: var(--radius-lg);
+}
+
+/* Select 下拉 */
+.el-select-dropdown {
+  border: 1px solid var(--border-color) !important;
+}
+
+/* Radio 按钮组 */
+.el-radio-group {
+  --el-radio-button-checked-bg-color: var(--accent-primary);
+  --el-radio-button-checked-border-color: var(--accent-primary);
+  --el-radio-button-checked-text-color: #fff;
+}
+
+/* 自定义滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d1d5db;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9ca3af;
+}
+
+/* 通用动画 */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.25s ease;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+/* ─── 移动端响应式 ─── */
+@media (max-width: 768px) {
+  .el-drawer {
+    --el-drawer-padding-primary: 12px !important;
+  }
+  .el-dialog {
+    --el-dialog-width: 92% !important;
+    margin: 4vh auto !important;
+  }
+  .el-message-box {
+    width: 90% !important;
+  }
+  .el-table {
+    font-size: 13px;
+  }
+  .el-radio-group .el-radio-button__inner {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .el-pagination {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+  }
+  .el-pagination .el-pagination__sizes {
+    display: none;
+  }
+}
+

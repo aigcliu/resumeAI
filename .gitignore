@@ -1,0 +1,55 @@
+# 环境变量 & 密钥
+.env
+.env.local
+.env.*.local
+
+# 数据库
+data/
+
+# 用户简历文件
+resumes/
+
+# 备份
+backups/
+
+# 日志
+logs/
+
+# SSL证书
+certs/
+
+# 前端依赖 & 构建产物
+frontend/node_modules/
+frontend/dist/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.eggs/
+*.egg
+venv/
+.venv/
+
+# 测试
+test_resume_ai.db
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 数据文件
+*.xlsx
+*.xls
+*.csv
+
+# 内部设计文档
+instruction/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
