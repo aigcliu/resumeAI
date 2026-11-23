@@ -5,12 +5,19 @@
         <h2 class="page-title">数据分析</h2>
         <p class="page-desc">候选人趋势、分布统计与岗位排行</p>
       </div>
-      <el-select v-model="days" style="width:130px" @change="fetchData">
-        <el-option :value="7" label="近 7 天" />
-        <el-option :value="30" label="近 30 天" />
-        <el-option :value="90" label="近 90 天" />
-        <el-option :value="180" label="近 180 天" />
-      </el-select>
+      <div class="header-actions">
+        <el-select v-if="teams.length > 1" v-model="selectedTeamId" style="width:200px" @change="fetchData">
+          <el-option value="all" label="全部团队" />
+          <el-option v-for="t in teams" :key="t.id" :label="t.name" :value="t.id" />
+        </el-select>
+        <el-select v-model="days" style="width:140px" @change="fetchData">
+          <el-option value="all" label="全部日期" />
+          <el-option :value="7" label="近 7 天" />
+          <el-option :value="30" label="近 30 天" />
+          <el-option :value="90" label="近 90 天" />
+          <el-option :value="180" label="近 180 天" />
+        </el-select>
+      </div>
     </div>
 
     <!-- 汇总卡片 -->
@@ -26,6 +33,25 @@
       <div class="summary-card">
         <span class="summary-val">{{ totalCandidates }}</span>
         <span class="summary-lbl">期间新增候选人</span>
+      </div>
+    </div>
+
+    <!-- 招聘漏斗 -->
+    <div class="section-card" v-if="funnelStages.length">
+      <h3 class="section-title">招聘漏斗</h3>
+      <p class="section-desc">从投递到面试的各阶段转化率</p>
+      <div class="funnel-chart">
+        <div v-for="(stage, i) in funnelStages" :key="stage.key" class="funnel-stage">
+          <div class="funnel-info">
+            <span class="funnel-label">{{ stage.label }}</span>
+            <span class="funnel-count">{{ stage.count }} 人</span>
+            <span class="funnel-rate" v-if="i > 0 && stage.rate > 0">转化率 {{ stage.rate }}%</span>
+          </div>
+          <div class="funnel-bar-wrap">
+            <div class="funnel-bar" :style="{ width: stage.pct + '%', background: stage.color }" />
+          </div>
+          <div class="funnel-arrow" v-if="i < funnelStages.length - 1">&#8595;</div>
+        </div>
       </div>
     </div>
 
@@ -115,7 +141,7 @@
     <!-- AI打分准确率 -->
     <div class="section-card" v-if="sa.total_reviewed">
       <h3 class="section-title">AI打分准确率分析</h3>
-      <p class="section-desc">对比AI推荐建议与人工审核结果（仅统计已审核候选人：{{ sa.total_reviewed }} 人）</p>
+      <p class="section-desc">对比AI推荐建议与最终结果（仅统计已发送HR或已淘汰的候选人：{{ sa.total_reviewed }} 人）</p>
 
       <div class="accuracy-grid">
         <div class="accuracy-card">
@@ -220,8 +246,10 @@ import { ref, computed, onMounted } from 'vue'
 import api from '../api'
 
 const loading = ref(false)
-const days = ref(30)
+const days = ref('all')
 const data = ref({})
+const teams = ref([])
+const selectedTeamId = ref('all')
 
 const totalCandidates = computed(() =>
   (data.value.daily_trend || []).reduce((sum, d) => sum + d.count, 0)
@@ -235,13 +263,19 @@ const STATUS_MAP = {
 }
 
 const SCHOOL_MAP = {
-  '顶级': '#dc2626',
-  '985': '#2563eb',
-  '211': '#0891b2',
-  '普通本科': '#64748b',
-  '普通': '#64748b',
-  '海外名校': '#7c3aed',
-  '海外': '#8b5cf6',
+  '顶级名校': { label: '顶级名校', color: '#dc2626' },
+  '顶级': { label: '顶级名校', color: '#dc2626' },
+  '985档': { label: '985', color: '#2563eb' },
+  '985': { label: '985', color: '#2563eb' },
+  '211档': { label: '211', color: '#0891b2' },
+  '211': { label: '211', color: '#0891b2' },
+  '普通本科': { label: '普通本科', color: '#64748b' },
+  '普通': { label: '普通本科', color: '#64748b' },
+  '专科': { label: '专科', color: '#a1a1aa' },
+  '无学历': { label: '无学历/专科', color: '#d4d4d8' },
+  '无学历/专科': { label: '无学历/专科', color: '#d4d4d8' },
+  '海外名校': { label: '海外名校', color: '#7c3aed' },
+  '海外': { label: '海外', color: '#8b5cf6' },
 }
 
 const PRIORITY_MAP = {
@@ -267,6 +301,25 @@ function buildDistItems(dist, labelMap) {
 const statusItems = computed(() => buildDistItems(data.value.status_distribution, STATUS_MAP))
 const schoolItems = computed(() => buildDistItems(data.value.school_distribution, SCHOOL_MAP))
 const priorityItems = computed(() => buildDistItems(data.value.priority_distribution, PRIORITY_MAP))
+
+// ── 招聘漏斗 ──
+const funnel = computed(() => data.value.funnel || {})
+const FUNNEL_STAGES = [
+  { key: 'total', label: '投递总量', color: '#3b82f6' },
+  { key: 'exported', label: '筛选通过', color: '#10b981' },
+  { key: 'interview_followed', label: '已跟进面试', color: '#f59e0b' },
+]
+const funnelStages = computed(() => {
+  const f = funnel.value
+  if (!f.total) return []
+  const maxCount = f.total || 1
+  return FUNNEL_STAGES.map((stage, i) => {
+    const count = f[stage.key] || 0
+    const prevCount = i > 0 ? (f[FUNNEL_STAGES[i - 1].key] || 0) : 0
+    const rate = i > 0 && prevCount > 0 ? Math.round(count / prevCount * 100) : 0
+    return { ...stage, count, pct: Math.max((count / maxCount) * 100, count ? 3 : 0), rate }
+  })
+})
 
 const maxTrend = computed(() => Math.max(...(data.value.daily_trend || []).map(d => d.count), 1))
 function barHeight(count) {
@@ -332,20 +385,30 @@ const versionRows = computed(() => {
 async function fetchData() {
   loading.value = true
   try {
-    const res = await api.get('/api/system/analytics', { params: { days: days.value } })
+    const params = {}
+    if (days.value && days.value !== 'all') params.days = days.value
+    if (selectedTeamId.value && selectedTeamId.value !== 'all') params.team_id = selectedTeamId.value
+    const res = await api.get('/api/system/analytics', { params })
     data.value = res.data
   } finally {
     loading.value = false
   }
 }
 
-onMounted(fetchData)
+async function fetchTeams() {
+  try {
+    teams.value = (await api.get('/api/org/teams', { _skipErrorToast: true })).data
+  } catch {}
+}
+
+onMounted(() => { fetchTeams(); fetchData() })
 </script>
 
 <style scoped>
 .page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 24px; }
 .page-title { font-size: 22px; font-weight: 700; margin-bottom: 4px; }
 .page-desc { color: var(--text-secondary); font-size: 14px; }
+.header-actions { display: flex; align-items: center; gap: 8px; }
 
 .summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 24px; }
 .summary-card {
@@ -446,4 +509,16 @@ onMounted(fetchData)
 .vf-table th, .vf-table td { padding: 8px 16px; text-align: center; border: 1px solid var(--border-color); font-size: 13px; }
 .vf-table th { background: #f8fafc; font-weight: 600; }
 .vf-ver { font-weight: 600; text-align: left; }
+
+/* 招聘漏斗 */
+.section-desc { font-size: 13px; color: var(--text-muted); margin: -4px 0 16px; }
+.funnel-chart { display: flex; flex-direction: column; gap: 4px; }
+.funnel-stage { display: flex; flex-direction: column; align-items: center; }
+.funnel-info { display: flex; align-items: center; gap: 12px; width: 100%; margin-bottom: 6px; }
+.funnel-label { width: 80px; font-size: 13px; color: var(--text-secondary); text-align: right; flex-shrink: 0; }
+.funnel-count { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 60px; }
+.funnel-rate { font-size: 12px; color: var(--text-muted); margin-left: auto; }
+.funnel-bar-wrap { width: 100%; height: 28px; background: #f1f5f9; border-radius: 6px; overflow: hidden; display: flex; justify-content: center; }
+.funnel-bar { height: 100%; border-radius: 6px; transition: width 0.5s ease; }
+.funnel-arrow { color: var(--text-muted); font-size: 14px; padding: 2px 0; line-height: 1; }
 </style>

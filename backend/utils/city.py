@@ -1,4 +1,4 @@
-"""城市提取工具 — 从简历文件名中识别城市信息"""
+"""简历文件名解析工具 — 从文件名中识别城市、校招编号等信息"""
 
 import re
 from pathlib import Path
@@ -40,4 +40,53 @@ def extract_city_from_filename(filename: str) -> str:
         part = part.strip()
         if part in COMMON_CITIES:
             return part
+    return ""
+
+
+# 校招简历编号：文件名开头的字母+数字编号，如
+# "C03165544-王浩然-【仅分配用】2027校园招聘-深圳-大模型算法工程师（基座研发方向）-...pdf"
+_CANDIDATE_NO_PATTERN = re.compile(r'^([A-Za-z]\d{5,})(?=[＿_\-])')
+
+
+def extract_candidate_no_from_filename(filename: str) -> str:
+    """从简历文件名中提取校招编号（全局唯一），非校招命名则返回空字符串"""
+    if not filename:
+        return ""
+    m = _CANDIDATE_NO_PATTERN.match(Path(filename).stem.strip())
+    return m.group(1).upper() if m else ""
+
+
+# 中文姓名：2-4 个汉字（复姓最长如"欧阳娜娜"），排除城市名等噪声段
+_CN_NAME_PATTERN = re.compile(r'^[\u4e00-\u9fa5]{2,4}$')
+# 文件名里常见的非姓名片段，避免误当成姓名
+_NAME_STOPWORDS = {"未知", "简历", "原始简历", "个人简历", "校园招聘", "社会招聘", "仅分配用"}
+
+
+def extract_name_from_filename(filename: str) -> str:
+    """从简历文件名中提取候选人姓名
+
+    校招简历正文常被匿名化（姓名只出现在文件名里），LLM 提不到姓名时用此兜底。
+    支持 "编号-姓名-其他信息.pdf"（编号紧邻姓名）与 "岗位_城市_姓名.pdf"（姓名在末段）。
+    """
+    if not filename:
+        return ""
+    stem = Path(filename).stem.strip()
+    parts = [p.strip() for p in re.split(r'[＿_\-]', stem) if p.strip()]
+    if not parts:
+        return ""
+
+    def _is_name(seg: str) -> bool:
+        return (
+            bool(_CN_NAME_PATTERN.match(seg))
+            and seg not in _NAME_STOPWORDS
+            and seg not in COMMON_CITIES
+        )
+
+    # 校招格式：编号后紧跟姓名
+    if extract_candidate_no_from_filename(filename) and len(parts) >= 2 and _is_name(parts[1]):
+        return parts[1]
+
+    # 其他格式：姓名通常在最后一段
+    if _is_name(parts[-1]):
+        return parts[-1]
     return ""

@@ -18,12 +18,29 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 )
 
-// 响应拦截器：统一错误处理
+// 响应拦截器：统一错误处理 + 解包标准信封
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    // 解包标准信封 {code: 0, message: "success", data: ...}
+    const d = response.data
+    if (d && typeof d === 'object' && 'code' in d && 'data' in d) {
+      if (d.code === 0) {
+        response.data = d.data
+      }
+    }
+    return response
+  },
   async (error) => {
     const status = error.response?.status
-    const data = error.response?.data
+    let data = error.response?.data
+
+    // 解包错误信封
+    if (data && typeof data === 'object' && 'code' in data && 'message' in data) {
+      // 统一用 message 字段作为错误详情
+      if (!data.detail) {
+        data.detail = data.message
+      }
+    }
 
     // 允许调用方标记跳过全局错误提示
     const skipToast = error.config?._skipErrorToast

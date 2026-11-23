@@ -11,23 +11,24 @@
       </div>
     </div>
 
+
     <div class="filter-bar">
-      <el-radio-group v-if="!isHr" v-model="statusFilter" @change="onFilterChange">
+      <el-radio-group v-model="statusFilter" @change="onFilterChange">
         <el-radio-button value="">全部</el-radio-button>
         <el-radio-button value="pending">待筛选 <span class="cnt">{{ counts.pending }}</span></el-radio-button>
         <el-radio-button value="approved">通过 <span class="cnt">{{ counts.approved }}</span></el-radio-button>
         <el-radio-button value="rejected">淘汰 <span class="cnt">{{ counts.rejected }}</span></el-radio-button>
         <el-radio-button value="exported">已发送HR <span class="cnt">{{ counts.exported }}</span></el-radio-button>
       </el-radio-group>
-      <el-radio-group v-else v-model="hrInterviewFilter" @change="onFilterChange">
-        <el-radio-button value="">全部</el-radio-button>
-        <el-radio-button v-for="s in allInterviewStatuses" :key="s" :value="s">{{ s }}</el-radio-button>
-      </el-radio-group>
       <div class="filter-right">
         <el-input v-model="searchName" placeholder="搜索姓名" clearable size="small"
           style="width:150px" @clear="onFilterChange" @keyup.enter="onFilterChange">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
+        <el-select v-model="cityFilter" placeholder="期望城市" clearable size="small"
+          style="width:120px" @change="onFilterChange" v-if="cityOptions.length">
+          <el-option v-for="c in cityOptions" :key="c" :label="c" :value="c" />
+        </el-select>
         <el-select v-model="schoolFilter" placeholder="学校层级" clearable size="small"
           style="width:120px" @change="onFilterChange">
           <el-option label="顶级" value="顶级" />
@@ -35,6 +36,7 @@
           <el-option label="211" value="211" />
           <el-option label="普通" value="普通" />
         </el-select>
+        <el-checkbox v-model="unviewedOnly" size="small" class="unviewed-cb" @change="onFilterChange">只看未查看</el-checkbox>
         <el-button v-if="isAdmin" size="small" :loading="rescoreAllLoading" @click="handleRescoreAll">
           <el-icon><Refresh /></el-icon>全部重新打分
         </el-button>
@@ -42,7 +44,7 @@
     </div>
 
     <!-- 待导出提示条（HR不显示） -->
-    <div class="export-reminder" v-if="!isHr && counts.approved > 0 && !hideReminder">
+    <div class="export-reminder" v-if="counts.approved > 0 && !hideReminder">
       <span class="reminder-text">📢 您有 <b>{{ counts.approved }}</b> 位候选人待确认面试安排，请及时发送HR</span>
       <el-button type="primary" size="small" @click="handleExport">立即发送</el-button>
       <el-button size="small" @click="hideReminder = true" v-if="!hideReminder">稍后</el-button>
@@ -53,18 +55,28 @@
       <el-button size="small" @click="handleBatchDownload">
         <el-icon><Download /></el-icon>{{ selectedIds.length === 1 ? '下载简历' : `批量下载简历 (${selectedIds.length})` }}
       </el-button>
-      <el-button v-if="!isHr && statusFilter !== 'rejected' && statusFilter !== 'exported'" type="primary" size="small" @click="showBatchInterview">
+      <el-button v-if="statusFilter !== 'rejected' && statusFilter !== 'exported'" type="primary" size="small" @click="showBatchInterview">
         <el-icon><UserFilled /></el-icon>{{ selectedIds.length === 1 ? '安排面试官' : '批量安排面试官' }}
       </el-button>
-      <el-button v-if="!isHr && (statusFilter === 'rejected' || statusFilter === 'exported')" type="warning" size="small" @click="handleBatchReset">
+      <el-button v-if="statusFilter === 'rejected' || statusFilter === 'exported'" type="warning" size="small" @click="handleBatchReset">
         <el-icon><RefreshRight /></el-icon>{{ selectedIds.length === 1 ? '重置为待筛选' : `批量重置为待筛选 (${selectedIds.length})` }}
+      </el-button>
+      <el-button v-if="canTransferSelected" type="info" size="small" @click="openTransferDialog">
+        <el-icon><Sort /></el-icon>{{ selectedIds.length === 1 ? '流转到其他岗位' : `批量流转 (${selectedIds.length})` }}
+      </el-button>
+      <el-button v-if="statusFilter !== 'exported'" type="success" size="small" @click="handleBatchApprove">
+        <el-icon><Check /></el-icon>批量通过 ({{ selectedIds.length }})
+      </el-button>
+      <el-button v-if="statusFilter !== 'exported'" type="danger" size="small" @click="handleBatchReject">
+        <el-icon><Close /></el-icon>批量淘汰 ({{ selectedIds.length }})
       </el-button>
     </div>
 
     <div class="table-wrapper" v-loading="loading">
-      <el-table :data="candidates" @selection-change="onSelectionChange" row-key="candidate_id" stripe>
+      <el-table :data="candidates" @selection-change="onSelectionChange" @sort-change="onSortChange"
+        :default-sort="{ prop: 'ability_score', order: 'descending' }" row-key="candidate_id" stripe>
         <el-table-column type="selection" width="45" />
-        <el-table-column label="姓名" min-width="100" fixed>
+        <el-table-column label="姓名" min-width="100" fixed prop="name" sortable="custom">
           <template #default="{ row }">
             <span class="name-cell">
               <span class="name-row">
@@ -74,6 +86,7 @@
                   <template #dropdown>
                     <el-dropdown-menu>
                       <el-dropdown-item command="rename">修改姓名</el-dropdown-item>
+                      <el-dropdown-item v-if="row.status === 'pending' || row.status === 'rejected'" command="transfer">流转到其他岗位</el-dropdown-item>
                       <el-dropdown-item command="delete" divided style="color:var(--el-color-danger)">删除候选人</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
@@ -84,13 +97,19 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="岗位匹配度" min-width="140">
+        <el-table-column v-if="hasCandidateNo" label="编号" width="120" prop="candidate_no">
+          <template #default="{ row }">
+            <span v-if="row.candidate_no" class="candidate-no">{{ row.candidate_no }}</span>
+            <span v-else class="muted">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="岗位匹配度" min-width="140" prop="job_match_score" sortable="custom">
           <template #default="{ row }">
             <span v-if="!row.scored_at" class="scoring-tag"><el-icon class="spin"><Loading /></el-icon> AI 解析中</span>
             <ScoreBar v-else :score="row.job_match_score" />
           </template>
         </el-table-column>
-        <el-table-column label="能力得分" min-width="140">
+        <el-table-column label="能力得分" min-width="140" prop="ability_score" sortable="custom">
           <template #default="{ row }">
             <span v-if="!row.scored_at" class="muted">-</span>
             <ScoreBar v-else :score="row.ability_score" />
@@ -125,7 +144,7 @@
             <span v-else class="muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="!isHr" label="状态" width="130" align="center">
+        <el-table-column label="状态" width="130" align="center" prop="status" sortable="custom">
           <template #default="{ row }">
             <template v-if="row.status === 'exported'">
               <div class="exported-cell">
@@ -151,23 +170,7 @@
             </template>
           </template>
         </el-table-column>
-        <el-table-column v-if="isHr" label="面试进度" width="150" align="center">
-          <template #default="{ row }">
-            <el-select v-model="row.interview_status" size="small" placeholder="请选择" style="width:130px"
-              filterable allow-create default-first-option @change="v => saveHrUpdate(row)">
-              <el-option v-for="s in allInterviewStatuses" :key="s" :value="s" :label="s" />
-            </el-select>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="isHr" label="HR备注" min-width="200">
-          <template #default="{ row }">
-            <div v-if="row.interview_status === '已跟进面试'">
-              <el-input v-model="row.hr_remark" size="small" placeholder="备注" @blur="saveHrUpdate(row)" />
-            </div>
-            <span v-else class="muted">-</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="面试官" min-width="280" v-if="!isHr && statusFilter !== 'rejected'">
+        <el-table-column label="面试官" min-width="280" v-if="statusFilter !== 'rejected'">
           <template #default="{ row }">
             <div v-if="row.status === 'approved'" class="int-grid">
               <div class="int-item">
@@ -216,9 +219,11 @@
       <template #header>
         <div class="drawer-header" v-if="expandedRow">
           <span class="drawer-title">{{ expandedRow.name }}</span>
+          <el-tag v-if="expandedRow.candidate_no" size="small" type="info" class="drawer-no">编号 {{ expandedRow.candidate_no }}</el-tag>
           <el-button size="small" @click="dlResume(expandedRow)"><el-icon><Download /></el-icon>下载原始简历</el-button>
           <el-button size="small" @click="previewResume(expandedRow)" v-if="canPreviewResume(expandedRow)"><el-icon><View /></el-icon>预览</el-button>
           <el-button size="small" @click="handleRescore(expandedRow)" :loading="rescoring"><el-icon><RefreshRight /></el-icon>重新打分</el-button>
+          <el-button v-if="expandedRow.status === 'pending' || expandedRow.status === 'rejected'" size="small" type="info" @click="openTransferDialogSingle(expandedRow)"><el-icon><Sort /></el-icon>流转到其他岗位</el-button>
         </div>
       </template>
       <template v-if="expandedRow">
@@ -233,32 +238,7 @@
               下一个<el-icon style="margin-left:4px"><ArrowRight /></el-icon>
             </el-button>
           </div>
-          <!-- HR 视角：面试进度 + 备注 -->
-          <div class="status-section" v-if="isHr">
-            <div class="hr-drawer-controls">
-              <div class="hr-control-item">
-                <span class="hr-ctrl-label">面试进度</span>
-                <el-select v-model="expandedRow.interview_status" size="small" placeholder="请选择" style="width:160px"
-                  filterable allow-create default-first-option @change="saveHrUpdate(expandedRow)">
-                  <el-option v-for="s in allInterviewStatuses" :key="s" :value="s" :label="s" />
-                </el-select>
-              </div>
-              <div class="hr-control-item" style="flex:1" v-if="expandedRow.interview_status === '已跟进面试'">
-                <span class="hr-ctrl-label">HR备注</span>
-                <el-input v-model="expandedRow.hr_remark" size="small" placeholder="备注" @blur="saveHrUpdate(expandedRow)" />
-              </div>
-            </div>
-            <div class="hr-interviewer-info" v-if="expandedRow.interviewer_round1 || expandedRow.interviewer_round2 || expandedRow.interviewer_round3">
-              <span class="hr-ctrl-label">面试官安排</span>
-              <div class="hr-int-tags">
-                <el-tag v-if="expandedRow.interviewer_round1" size="small" effect="plain">一面：{{ expandedRow.interviewer_round1 }}</el-tag>
-                <el-tag v-if="expandedRow.interviewer_round2" size="small" effect="plain">二面：{{ expandedRow.interviewer_round2 }}</el-tag>
-                <el-tag v-if="expandedRow.interviewer_round3" size="small" effect="plain">三面：{{ expandedRow.interviewer_round3 }}</el-tag>
-              </div>
-            </div>
-          </div>
           <!-- Leader/成员视角：状态切换 + 面试官编辑 -->
-          <template v-else>
             <div class="status-section" v-if="expandedRow.status !== 'exported'">
               <el-radio-group v-model="expandedRow.status" @change="drawerHandleStatus" class="status-radio">
                 <el-radio-button value="pending">待筛选</el-radio-button>
@@ -276,8 +256,17 @@
               <el-tag v-if="expandedRow.interview_status" size="small" :type="intStatusType(expandedRow.interview_status)" style="margin-top:8px">{{ expandedRow.interview_status }}</el-tag>
               <el-tag v-if="expandedRow.hr_remark" size="small" type="info" style="margin-top:4px">{{ expandedRow.hr_remark }}</el-tag>
             </div>
-          </template>
         </div>
+        <!-- 跨岗位重复警告 -->
+        <el-alert v-if="crossMatches.length" type="warning" :closable="false" show-icon class="cross-match-alert">
+          <template #title>该候选人还投递了其他 {{ crossMatches.length }} 个岗位</template>
+          <div v-for="m in crossMatches" :key="m.candidate_id" class="cross-match-item">
+            <el-link type="primary" @click="$router.push(`/positions/${m.position_id}/candidates`)">{{ m.position_title }}</el-link>
+            <el-tag size="small" :type="m.status === 'exported' ? 'success' : m.status === 'rejected' ? 'danger' : m.status === 'pending' ? 'warning' : 'info'" style="margin: 0 6px">{{ {pending:'待筛选', exported:'已通过', rejected:'已淘汰'}[m.status] || m.status }}</el-tag>
+            <span class="cross-match-score">能力分 {{ m.ability_score ?? '-' }} · 匹配分 {{ m.job_match_score ?? '-' }}</span>
+            <span v-if="m.interview_status" class="cross-match-score" style="margin-left:4px">· {{ m.interview_status }}</span>
+          </div>
+        </el-alert>
         <!-- 主体内容 -->
         <div class="drawer-layout">
           <!-- 左侧信息 -->
@@ -373,6 +362,33 @@
                 <p class="work-desc">{{ w.description }}</p>
               </div>
             </div>
+            <!-- 操作记录 & 评论 -->
+            <div class="drawer-card">
+              <div class="sec-title"><el-icon><ChatDotRound /></el-icon>操作记录</div>
+              <div class="comment-input">
+                <el-input v-model="commentText" size="small" placeholder="添加评论..." @keyup.enter="submitComment">
+                  <template #append>
+                    <el-button :loading="commentLoading" @click="submitComment">发送</el-button>
+                  </template>
+                </el-input>
+              </div>
+              <div v-if="followUpsLoading" class="muted" style="text-align:center;padding:16px;">加载中...</div>
+              <div v-else-if="!followUps.length" class="muted" style="text-align:center;padding:16px;">暂无记录</div>
+              <div v-else class="follow-up-timeline">
+                <div v-for="fu in followUps" :key="fu.id" :class="['fu-item', fu.action_type === 'comment' ? 'fu-comment' : 'fu-action']">
+                  <div class="fu-header">
+                    <span class="fu-user">{{ fu.user_name || '系统' }}</span>
+                    <span class="fu-time">{{ formatTime(fu.created_at) }}</span>
+                  </div>
+                  <div v-if="fu.action_type === 'comment'" class="fu-bubble">{{ fu.new_value }}</div>
+                  <div v-else class="fu-desc">
+                    <el-tag size="small" effect="plain">{{ actionLabel(fu.action_type) }}</el-tag>
+                    <span v-if="fu.old_value && fu.new_value">{{ fu.old_value }} → {{ fu.new_value }}</span>
+                    <span v-else-if="fu.new_value">{{ fu.new_value }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
           <!-- 右侧完整简历 -->
           <div class="drawer-resume">
@@ -422,6 +438,36 @@
         <el-button type="primary" @click="doEditName">确定</el-button>
       </template>
     </el-dialog>
+
+    <!-- 流转候选人对话框 -->
+    <el-dialog v-model="transferDialog" title="流转候选人" width="500px" :close-on-click-modal="false">
+      <p class="transfer-tip">将 <b>{{ transferCandidates.length }}</b> 位候选人流转到其他岗位</p>
+      <el-form label-width="90px" style="margin-top: 16px;">
+        <el-form-item label="流转方式">
+          <el-radio-group v-model="transferMode">
+            <el-radio value="position">同团队流转到其他岗位</el-radio>
+            <el-radio v-if="authStore.isManager || authStore.isAdmin" value="manager">跨团队流转给其他经理</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="transferMode === 'position'" label="目标岗位">
+          <el-select v-model="transferTargetPid" filterable placeholder="选择目标岗位" style="width: 100%">
+            <el-option v-for="p in transferPositionOptions" :key="p.id" :label="p.title" :value="p.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="transferMode === 'manager'" label="目标经理">
+          <el-select v-model="transferTargetMgrId" filterable placeholder="选择目标经理" style="width: 100%">
+            <el-option v-for="m in transferManagerOptions" :key="m.id" :label="`${m.display_name} (${m.org_info || ''})`" :value="m.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="transferRemark" placeholder="可选，说明流转原因" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="transferDialog = false">取消</el-button>
+        <el-button type="primary" :loading="transferLoading" @click="doTransfer">确认流转</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -429,7 +475,7 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowUp, ArrowRight, ArrowLeft, School, OfficeBuilding, Briefcase, Download, Document, UserFilled, RefreshRight, Refresh, MoreFilled, View } from '@element-plus/icons-vue'
+import { ArrowUp, ArrowRight, ArrowLeft, School, OfficeBuilding, Briefcase, Download, Document, UserFilled, RefreshRight, Refresh, MoreFilled, View, Check, Close, ChatDotRound, Sort, Search, Loading } from '@element-plus/icons-vue'
 import { parseReason, prioTag } from '../utils/candidate'
 import MarkdownIt from 'markdown-it'
 import api from '../api'
@@ -438,7 +484,6 @@ import { useAuthStore } from '../stores/auth'
 
 const md = new MarkdownIt({ html: false, breaks: true })
 const authStore = useAuthStore()
-const isHr = computed(() => authStore.isHr)
 const isAdmin = computed(() => authStore.isAdmin)
 const currentUserId = computed(() => authStore.user?.id)
 
@@ -455,13 +500,15 @@ const isPositionOwner = computed(() => {
 const loading = ref(false)
 const candidates = ref([])
 const statusFilter = ref(route.query.status || '')
-const hrInterviewFilter = ref(route.query.interview_status || '')
 const searchName = ref(route.query.search || '')
 const schoolFilter = ref(route.query.school || '')
+const unviewedOnly = ref(route.query.unviewed === '1')
 const selectedIds = ref([])
 const counts = reactive({ pending: 0, approved: 0, rejected: 0, exported: 0 })
 const currentPage = ref(1)
 const pageSize = ref(50)
+const sortBy = ref('ability_score')
+const sortOrder = ref('desc')
 const totalCandidates = ref(0)
 const hideReminder = ref(false)
 const batchIntDialog = ref(false)
@@ -472,8 +519,16 @@ const editingName = ref('')
 const expandedId = ref(null)
 const drawerVisible = ref(false)
 const drawerDetail = ref(null)
-const allInterviewStatuses = ref(['待跟进面试', '已跟进面试', '被其他部门锁定'])
+const cityFilter = ref('')
+const cityOptions = ref([])
+const followUps = ref([])
+const followUpsLoading = ref(false)
+const commentText = ref('')
+const commentLoading = ref(false)
+const crossMatches = ref([])
 const expandedRow = computed(() => candidates.value.find(c => c.candidate_id === expandedId.value) || null)
+// 校招简历才有编号，有值时才显示该列，避免其他岗位出现空列
+const hasCandidateNo = computed(() => candidates.value.some(c => c.candidate_no))
 const renderedResume = computed(() => drawerDetail.value?.resume_markdown ? md.render(drawerDetail.value.resume_markdown) : '')
 
 // 当前候选人在列表中的索引和导航
@@ -487,10 +542,15 @@ async function prevCandidate() {
   const prevRow = candidates.value[currentIndex.value - 1]
   expandedId.value = prevRow.candidate_id
   drawerDetail.value = null
+  followUps.value = []
+  crossMatches.value = []
+  commentText.value = ''
   try {
     const res = await api.get(`/api/candidates/${prevRow.candidate_id}`)
     drawerDetail.value = res.data
   } catch {}
+  fetchFollowUps(prevRow.candidate_id)
+  fetchCrossMatches(prevRow.candidate_id)
   try {
     await api.post(`/api/candidates/${prevRow.candidate_id}/viewed`)
     prevRow.viewed_at = new Date().toISOString()
@@ -502,10 +562,15 @@ async function nextCandidate() {
   const nextRow = candidates.value[currentIndex.value + 1]
   expandedId.value = nextRow.candidate_id
   drawerDetail.value = null
+  followUps.value = []
+  crossMatches.value = []
+  commentText.value = ''
   try {
     const res = await api.get(`/api/candidates/${nextRow.candidate_id}`)
     drawerDetail.value = res.data
   } catch {}
+  fetchFollowUps(nextRow.candidate_id)
+  fetchCrossMatches(nextRow.candidate_id)
   try {
     await api.post(`/api/candidates/${nextRow.candidate_id}/viewed`)
     nextRow.viewed_at = new Date().toISOString()
@@ -551,6 +616,65 @@ async function submitFeedback(feedback) {
   }
 }
 
+// 操作记录
+async function fetchFollowUps(cid) {
+  followUpsLoading.value = true
+  try {
+    const res = await api.get(`/api/candidates/${cid}/follow-ups`)
+    followUps.value = res.data
+  } catch { followUps.value = [] }
+  finally { followUpsLoading.value = false }
+}
+
+async function fetchCrossMatches(cid) {
+  try {
+    const res = await api.get(`/api/candidates/${cid}/cross-matches`, { _skipErrorToast: true })
+    crossMatches.value = res.data.matches || []
+  } catch { crossMatches.value = [] }
+}
+
+const ACTION_LABELS = { status: '状态变更', interviewer: '面试官', interview_status: '面试进度', hr_remark: 'HR备注', transfer: '流转', comment: '评论' }
+function actionLabel(type) { return ACTION_LABELS[type] || type }
+
+function formatTime(dt) {
+  if (!dt) return ''
+  const d = new Date(dt)
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function submitComment() {
+  const text = commentText.value.trim()
+  if (!text || !expandedId.value) return
+  commentLoading.value = true
+  try {
+    await api.post(`/api/candidates/${expandedId.value}/comments`, { content: text })
+    commentText.value = ''
+    await fetchFollowUps(expandedId.value)
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '评论失败')
+  } finally { commentLoading.value = false }
+}
+
+// 批量通过/淘汰
+async function handleBatchApprove() {
+  try {
+    await ElMessageBox.confirm(`确认将选中的 ${selectedIds.value.length} 位候选人状态改为"通过"？`, '批量通过', { type: 'warning', confirmButtonText: '确认通过' })
+    await api.post(`/api/positions/${pid}/candidates/batch-status`, { candidate_ids: selectedIds.value, status: 'approved' })
+    ElMessage.success(`已批量通过 ${selectedIds.value.length} 位候选人`)
+    fetchCandidates()
+  } catch {}
+}
+
+async function handleBatchReject() {
+  try {
+    await ElMessageBox.confirm(`确认将选中的 ${selectedIds.value.length} 位候选人状态改为"淘汰"？`, '批量淘汰', { type: 'warning', confirmButtonText: '确认淘汰', confirmButtonClass: 'el-button--danger' })
+    await api.post(`/api/positions/${pid}/candidates/batch-status`, { candidate_ids: selectedIds.value, status: 'rejected' })
+    ElMessage.success(`已批量淘汰 ${selectedIds.value.length} 位候选人`)
+    fetchCandidates()
+  } catch {}
+}
+
 function updateCounts() {
   counts.pending = candidates.value.filter(c => c.status === 'pending').length
   counts.approved = candidates.value.filter(c => c.status === 'approved').length
@@ -567,11 +691,16 @@ async function toggleExpand(row) {
     expandedId.value = row.candidate_id
     drawerVisible.value = true
     drawerDetail.value = null
+    followUps.value = []
+    commentText.value = ''
     // 获取完整详情（含简历markdown）
     try {
       const res = await api.get(`/api/candidates/${row.candidate_id}`)
       drawerDetail.value = res.data
     } catch {}
+    // 获取操作记录
+    fetchFollowUps(row.candidate_id)
+    fetchCrossMatches(row.candidate_id)
     // 标记已读
     try {
       await api.post(`/api/candidates/${row.candidate_id}/viewed`)
@@ -654,9 +783,15 @@ const SCHOOL_TOP = ['清华','北大','北京大学','浙大','浙江大学','�
 
 function schoolTier(name, rowLevel, index) {
   if (!name) return ''
-  if (SCHOOL_TOP.some(k => name.includes(k))) return '顶级'
-  if (SCHOOL_985.some(k => name.includes(k))) return '985'
-  if (SCHOOL_211.some(k => name.includes(k))) return '211'
+  const exact = (list) => list.some(k => {
+    if (name === k) return true
+    if (name.includes(k) && !name.replace(k, '').match(/[一-龥]/)) return true
+    if (k.length >= 4 && name.includes(k)) return true
+    return false
+  })
+  if (exact(SCHOOL_TOP)) return '顶级'
+  if (exact(SCHOOL_985)) return '985'
+  if (exact(SCHOOL_211)) return '211'
   if (index === 0 && rowLevel) {
     if (rowLevel.includes('顶级')) return '顶级'
     if (rowLevel.includes('985')) return '985'
@@ -683,20 +818,14 @@ async function fetchPosition() {
   } catch {}
 }
 
-async function fetchInterviewStatuses() {
-  try {
-    const res = await api.get('/api/hr/statuses')
-    allInterviewStatuses.value = res.data
-  } catch { /* fallback to defaults */ }
-}
-
 // 更新URL参数
 function updateQuery() {
   const query = {}
   if (statusFilter.value) query.status = statusFilter.value
-  if (hrInterviewFilter.value) query.interview_status = hrInterviewFilter.value
   if (searchName.value) query.search = searchName.value
   if (schoolFilter.value) query.school = schoolFilter.value
+  if (cityFilter.value) query.city = cityFilter.value
+  if (unviewedOnly.value) query.unviewed = '1'
   router.replace({ query })
 }
 
@@ -707,41 +836,40 @@ function onFilterChange() {
   fetchCandidates()
 }
 
+function onSortChange({ prop, order }) {
+  if (!prop || !order) {
+    sortBy.value = 'ability_score'
+    sortOrder.value = 'desc'
+  } else {
+    sortBy.value = prop
+    sortOrder.value = order === 'ascending' ? 'asc' : 'desc'
+  }
+  currentPage.value = 1
+  fetchCandidates()
+}
+
 async function fetchCandidates() {
   loading.value = true
   try {
     const params = { page: currentPage.value, page_size: pageSize.value }
-    if (isHr.value) {
-      // HR 只看已发送HR的候选人
-      params.status = 'exported'
-    } else {
-      if (statusFilter.value) params.status = statusFilter.value
-    }
+    if (statusFilter.value) params.status = statusFilter.value
     if (searchName.value.trim()) params.search = searchName.value.trim()
     if (schoolFilter.value) params.school_level = schoolFilter.value
+    if (cityFilter.value) params.city = cityFilter.value
+    if (unviewedOnly.value) params.viewed = 'unviewed'
+    if (sortBy.value) params.sort_by = sortBy.value
+    if (sortOrder.value) params.sort_order = sortOrder.value
     const res = await api.get(`/api/positions/${pid}/candidates`, { params })
     let data = res.data.items || res.data
     totalCandidates.value = res.data.total || data.length
-    // HR 端按面试进度筛选
-    if (isHr.value && hrInterviewFilter.value) {
-      if (hrInterviewFilter.value === '待跟进面试') {
-        data = data.filter(c => !c.interview_status || c.interview_status === '待跟进面试')
-      } else {
-        data = data.filter(c => c.interview_status === hrInterviewFilter.value)
-      }
-    }
+    if (res.data.cities) cityOptions.value = res.data.cities
     candidates.value = data
-    if (!isHr.value) {
-      const hasFilter = statusFilter.value || searchName.value.trim() || schoolFilter.value
-      let all = data
-      if (hasFilter) {
-        const allRes = await api.get(`/api/positions/${pid}/candidates`)
-        all = allRes.data.items || allRes.data
-      }
-      counts.pending = all.filter(c => c.status === 'pending').length
-      counts.approved = all.filter(c => c.status === 'approved').length
-      counts.rejected = all.filter(c => c.status === 'rejected').length
-      counts.exported = all.filter(c => c.status === 'exported').length
+    // 使用后端返回的各状态总计数（不受筛选/分页影响）
+    if (res.data.status_counts) {
+      counts.pending = res.data.status_counts.pending
+      counts.approved = res.data.status_counts.approved
+      counts.rejected = res.data.status_counts.rejected
+      counts.exported = res.data.status_counts.exported
     }
   } finally { loading.value = false }
 }
@@ -750,6 +878,7 @@ async function fetchCandidates() {
 function handleNameCmd(cmd, row) {
   if (cmd === 'rename') openEditName(row)
   else if (cmd === 'delete') handleDeleteCandidate(row)
+  else if (cmd === 'transfer') openTransferDialogSingle(row)
 }
 
 // 修改姓名
@@ -788,16 +917,6 @@ async function handleDeleteCandidate(row) {
 }
 
 const onSelectionChange = rows => { selectedIds.value = rows.map(r => r.candidate_id) }
-
-// HR更新面试进度和备注
-async function saveHrUpdate(row) {
-  try {
-    await api.put(`/api/candidates/${row.candidate_id}/hr-update`, {
-      interview_status: row.interview_status,
-      hr_remark: row.hr_remark,
-    })
-  } catch {}
-}
 
 // 批量安排面试官
 const pendingCandidates = ref([])  // 待筛选的候选人列表
@@ -1040,8 +1159,101 @@ function stopAutoRefresh() {
   if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null }
 }
 
-onMounted(() => { fetchPosition(); fetchCandidates().then(startAutoRefresh); if (isHr.value) fetchInterviewStatuses() })
+onMounted(() => { fetchPosition(); fetchCandidates().then(startAutoRefresh) })
 onBeforeUnmount(stopAutoRefresh)
+
+// ── 候选人流转 ──
+const transferDialog = ref(false)
+const transferMode = ref('position')
+const transferTargetPid = ref(null)
+const transferTargetMgrId = ref(null)
+const transferRemark = ref('')
+const transferLoading = ref(false)
+const transferCandidates = ref([])
+const transferPositionOptions = ref([])
+const transferManagerOptions = ref([])
+
+const canTransferSelected = computed(() => {
+  if (!candidates.value.length) return false
+  const selected = candidates.value.filter(c => selectedIds.value.includes(c.candidate_id))
+  return selected.some(c => c.status === 'pending' || c.status === 'rejected')
+})
+
+function openTransferDialogSingle(row) {
+  transferCandidates.value = [row]
+  _openTransferDialog()
+}
+
+function openTransferDialog() {
+  const selected = candidates.value.filter(c => selectedIds.value.includes(c.candidate_id))
+  const transferable = selected.filter(c => c.status === 'pending' || c.status === 'rejected')
+  if (!transferable.length) {
+    ElMessage.warning('选中的候选人中没有可流转的（仅待筛选/已淘汰可流转）')
+    return
+  }
+  transferCandidates.value = transferable
+  _openTransferDialog()
+}
+
+async function _openTransferDialog() {
+  transferMode.value = 'position'
+  transferTargetPid.value = null
+  transferTargetMgrId.value = null
+  transferRemark.value = ''
+  transferDialog.value = true
+
+  // 加载同团队岗位
+  try {
+    const res = await api.get('/api/positions', { params: { status: 'active' } })
+    const currentTeamId = positionInfo.value?.team_id
+    transferPositionOptions.value = res.data.filter(p => p.id != pid && p.team_id === currentTeamId)
+  } catch {}
+
+  // 加载经理列表
+  if (authStore.isManager || authStore.isAdmin) {
+    try {
+      const res = await api.get('/api/auth/users', { params: { include_managers: true }, _skipErrorToast: true })
+      transferManagerOptions.value = res.data.filter(u => u.role === 'manager' && u.id !== currentUserId.value)
+    } catch {}
+  }
+}
+
+async function doTransfer() {
+  if (transferMode.value === 'position' && !transferTargetPid.value) {
+    ElMessage.warning('请选择目标岗位')
+    return
+  }
+  if (transferMode.value === 'manager' && !transferTargetMgrId.value) {
+    ElMessage.warning('请选择目标经理')
+    return
+  }
+
+  transferLoading.value = true
+  try {
+    const results = []
+    for (const c of transferCandidates.value) {
+      if (transferMode.value === 'position') {
+        await api.post(`/api/candidates/${c.candidate_id}/transfer`, {
+          target_position_id: transferTargetPid.value,
+          remark: transferRemark.value,
+        })
+      } else {
+        await api.post(`/api/candidates/${c.candidate_id}/transfer-to-manager`, {
+          target_manager_id: transferTargetMgrId.value,
+          remark: transferRemark.value,
+        })
+      }
+      results.push(c.name)
+    }
+    ElMessage.success(`已流转 ${results.length} 位候选人`)
+    transferDialog.value = false
+    fetchCandidates()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '流转失败')
+  } finally {
+    transferLoading.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -1081,10 +1293,15 @@ onBeforeUnmount(stopAutoRefresh)
 .batch-int-tip b {
   color: #2563eb;
 }
+.transfer-tip { font-size: 14px; color: #6b7280; }
+.transfer-tip b { color: #2563eb; }
 
 .filter-bar { margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .filter-bar .cnt { margin-left: 4px; font-size: 12px; opacity: 0.7; }
 .filter-right { display: flex; align-items: center; gap: 8px; }
+.unviewed-cb { margin-right: 0; white-space: nowrap; }
+.candidate-no { font-family: var(--el-font-family-monospace, monospace); font-size: 13px; color: var(--text-regular, #606266); }
+.drawer-no { font-family: var(--el-font-family-monospace, monospace); }
 .action-bar { display: flex; gap: 8px; margin-bottom: 12px; }
 .table-wrapper {
   background: var(--bg-card);
@@ -1412,4 +1629,21 @@ onBeforeUnmount(stopAutoRefresh)
   display: flex;
   gap: 8px;
 }
+
+/* 操作记录时间线 */
+.comment-input { margin-bottom: 12px; }
+.follow-up-timeline { display: flex; flex-direction: column; gap: 10px; max-height: 350px; overflow-y: auto; }
+.fu-item { padding: 8px 10px; border-radius: 6px; }
+.fu-action { background: #f9fafb; }
+.fu-comment { background: #eff6ff; }
+.fu-header { display: flex; justify-content: space-between; margin-bottom: 4px; }
+.fu-user { font-size: 12px; font-weight: 600; color: #374151; }
+.fu-time { font-size: 11px; color: #9ca3af; }
+.fu-bubble { font-size: 13px; color: #1e40af; line-height: 1.5; }
+.fu-desc { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #6b7280; flex-wrap: wrap; }
+
+/* 跨岗位重复警告 */
+.cross-match-alert { margin-bottom: 12px; }
+.cross-match-item { font-size: 12px; margin-top: 4px; }
+.cross-match-score { margin-left: 8px; color: #6b7280; }
 </style>

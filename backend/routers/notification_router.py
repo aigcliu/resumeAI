@@ -83,8 +83,32 @@ def mark_all_read(db: Session = Depends(get_db),
     return {"message": "ok"}
 
 
-def send_notification(db: Session, user_id: int, title: str, content: str = "", link: str = ""):
-    """发送通知工具函数（供其他模块调用）"""
-    n = Notification(user_id=user_id, title=title, content=content, link=link)
-    db.add(n)
+@router.delete("/{notification_id}")
+def delete_notification(notification_id: int, db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    """删除单条通知"""
+    n = db.query(Notification).filter(
+        Notification.id == notification_id,
+        Notification.user_id == current_user.id,
+    ).first()
+    if n:
+        db.delete(n)
+        db.commit()
+    return {"message": "ok"}
+
+
+@router.delete("")
+def clear_all_notifications(db: Session = Depends(get_db),
+                            current_user: User = Depends(get_current_user)):
+    """清空所有通知"""
+    db.query(Notification).filter(
+        Notification.user_id == current_user.id,
+    ).delete()
     db.commit()
+    return {"message": "ok"}
+
+
+def send_notification(db: Session, user_id: int, title: str, content: str = "", link: str = ""):
+    """向后兼容：委托给 services.notification_service"""
+    from services.notification_service import send_notification as _send
+    _send(db, user_id, title, content, link)

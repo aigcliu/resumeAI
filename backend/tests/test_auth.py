@@ -37,23 +37,32 @@ def test_get_me_unauthorized(client):
 
 
 def test_create_user_as_admin(admin_client):
-    """管理员创建用户"""
+    """管理员创建 member 用户"""
+    res = admin_client.post("/api/auth/users", json={
+        "username": "newmember", "password": "pass123",
+        "role": "member", "display_name": "新成员",
+    })
+    assert res.status_code == 200
+    assert res.json()["username"] == "newmember"
+    assert res.json()["role"] == "member"
+
+
+def test_create_leader_requires_direction(admin_client):
+    """创建 leader 必须指定 direction_id"""
     res = admin_client.post("/api/auth/users", json={
         "username": "newleader", "password": "pass123",
         "role": "leader", "display_name": "新Leader",
     })
-    assert res.status_code == 200
-    assert res.json()["username"] == "newleader"
-    assert res.json()["role"] == "leader"
+    assert res.status_code == 400
 
 
 def test_create_user_as_leader_forbidden(leader_client):
-    """Leader 不能创建用户"""
+    """Leader 创建 admin 用户被拒"""
     res = leader_client.post("/api/auth/users", json={
         "username": "hacker", "password": "pass",
         "role": "admin", "display_name": "黑客",
     })
-    assert res.status_code == 403
+    assert res.status_code == 400  # 角色校验先于权限校验
 
 
 def test_create_duplicate_user(admin_client, leader_user):

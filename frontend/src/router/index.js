@@ -36,8 +36,9 @@ const routes = [
     path: '/hr',
     name: 'HrDashboard',
     component: () => import('../views/HrDashboardView.vue'),
-    meta: { requiresAuth: true, requiresHrOrAdmin: true },
+    meta: { requiresAuth: true, requiresHr: true },
   },
+  // Admin 页面
   {
     path: '/admin/users',
     name: 'AdminUsers',
@@ -52,9 +53,39 @@ const routes = [
   },
   {
     path: '/admin/analytics',
-    name: 'Analytics',
-    component: () => import('../views/AnalyticsView.vue'),
+    redirect: '/manager/dashboard',
+  },
+  {
+    path: '/admin/org',
+    name: 'OrgManage',
+    component: () => import('../views/OrgManageView.vue'),
     meta: { requiresAuth: true, requiresAdmin: true },
+  },
+  {
+    path: '/admin/hr-permissions',
+    name: 'HrPermissions',
+    component: () => import('../views/HrPermissionView.vue'),
+    meta: { requiresAuth: true, requiresAdminOrManager: true },
+  },
+  // Manager 工作台
+  {
+    path: '/manager/dashboard',
+    name: 'ManagerDashboard',
+    component: () => import('../views/ManagerDashboardView.vue'),
+    meta: { requiresAuth: true, requiresAdminOrManager: true },
+  },
+  {
+    path: '/manager/users',
+    name: 'ManagerUsers',
+    component: () => import('../views/ManagerUserView.vue'),
+    meta: { requiresAuth: true, requiresManagerOrAdmin: true },
+  },
+  // Leader 面试看板
+  {
+    path: '/leader/interview-board',
+    name: 'LeaderInterviewBoard',
+    component: () => import('../views/LeaderInterviewBoardView.vue'),
+    meta: { requiresAuth: true, requiresLeader: true },
   },
 ]
 
@@ -65,23 +96,24 @@ const router = createRouter({
 
 router.beforeEach((to, from, next) => {
   const authStore = useAuthStore()
+  const role = authStore.user?.role
 
   if (to.meta.requiresAuth !== false && !authStore.isLoggedIn) {
     next('/login')
-  } else if (to.meta.requiresAdmin && authStore.user?.role !== 'admin') {
+  } else if (to.meta.requiresAdmin && role !== 'admin') {
     next('/positions')
-  } else if (to.meta.requiresHrOrAdmin && !['admin', 'hr'].includes(authStore.user?.role)) {
+  } else if (to.meta.requiresAdminOrManager && !['admin', 'manager'].includes(role)) {
+    next('/positions')
+  } else if (to.meta.requiresManagerOrAdmin && !['admin', 'manager', 'leader'].includes(role)) {
+    next('/positions')
+  } else if (to.meta.requiresHr && !authStore.hasHrPermission) {
+    next('/positions')
+  } else if (to.meta.requiresLeader && role !== 'leader') {
     next('/positions')
   } else if (to.path === '/login' && authStore.isLoggedIn) {
     // 登录后根据角色跳转
-    next(authStore.isHr ? '/hr' : '/positions')
-  } else if (to.path === '/' || to.path === '/positions') {
-    // HR 用户访问根路径或岗位列表时重定向到 HR 看板
-    if (authStore.isHr) {
-      next('/hr')
-    } else {
-      next()
-    }
+    if (role === 'manager') next('/manager/dashboard')
+    else next('/positions')
   } else {
     next()
   }

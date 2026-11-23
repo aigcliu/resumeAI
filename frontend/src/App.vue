@@ -45,6 +45,8 @@ function startSSE() {
       const msg = JSON.parse(event.data)
       if (msg.type === 'duplicate_candidate') {
         handleDuplicateCandidate(msg.data)
+      } else if (msg.type === 'new_notification') {
+        window.dispatchEvent(new CustomEvent('sse-notification', { detail: msg.data }))
       }
     } catch (e) {
       // 忽略解析错误

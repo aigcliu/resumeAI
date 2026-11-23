@@ -1,5 +1,13 @@
 <template>
   <div class="hr-page">
+    <!-- 团队选择器（多团队时显示） -->
+    <div class="team-selector" v-if="hrTeams.length > 1">
+      <el-select v-model="selectedTeamId" placeholder="选择团队" size="default"
+        style="width: 240px" @change="onTeamChange">
+        <el-option v-for="t in hrTeams" :key="t.id" :label="t.name" :value="t.id" />
+      </el-select>
+    </div>
+
     <!-- 看板统计 -->
     <div class="dashboard-row" v-loading="statsLoading">
       <div class="stat-card pending" :class="{ active: filter === '待跟进面试' }" @click="setFilter('待跟进面试')">
@@ -59,6 +67,10 @@
         <el-select v-model="positionFilter" placeholder="按岗位筛选" clearable size="small"
           style="width:180px" @change="onFilterChange">
           <el-option v-for="p in positions" :key="p.id" :label="p.title" :value="p.id" />
+        </el-select>
+        <el-select v-model="cityFilter" placeholder="期望城市" clearable size="small"
+          style="width:120px" @change="onFilterChange" v-if="cityOptions.length">
+          <el-option v-for="c in cityOptions" :key="c" :label="c" :value="c" />
         </el-select>
         <el-input v-model="searchName" placeholder="搜索姓名" clearable size="small"
           style="width:160px" @clear="onFilterChange" @keyup.enter="onFilterChange" @input="onSearchInput">
@@ -277,6 +289,33 @@
                 <p class="work-desc">{{ w.description }}</p>
               </div>
             </div>
+            <!-- 操作记录 & 评论 -->
+            <div class="drawer-card">
+              <div class="sec-title"><el-icon><ChatDotRound /></el-icon>操作记录</div>
+              <div class="comment-input">
+                <el-input v-model="commentText" size="small" placeholder="添加评论..." @keyup.enter="submitComment">
+                  <template #append>
+                    <el-button :loading="commentLoading" @click="submitComment">发送</el-button>
+                  </template>
+                </el-input>
+              </div>
+              <div v-if="followUpsLoading" class="muted" style="text-align:center;padding:16px;">加载中...</div>
+              <div v-else-if="!followUps.length" class="muted" style="text-align:center;padding:16px;">暂无记录</div>
+              <div v-else class="follow-up-timeline">
+                <div v-for="fu in followUps" :key="fu.id" :class="['fu-item', fu.action_type === 'comment' ? 'fu-comment' : 'fu-action']">
+                  <div class="fu-header">
+                    <span class="fu-user">{{ fu.user_name || '系统' }}</span>
+                    <span class="fu-time">{{ formatTime(fu.created_at) }}</span>
+                  </div>
+                  <div v-if="fu.action_type === 'comment'" class="fu-bubble">{{ fu.new_value }}</div>
+                  <div v-else class="fu-desc">
+                    <el-tag size="small" effect="plain">{{ actionLabel(fu.action_type) }}</el-tag>
+                    <span v-if="fu.old_value && fu.new_value">{{ fu.old_value }} → {{ fu.new_value }}</span>
+                    <span v-else-if="fu.new_value">{{ fu.new_value }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
           <!-- 右侧完整简历 -->
           <div class="drawer-resume">
@@ -415,7 +454,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Download, Document, Search, School, OfficeBuilding, Briefcase, Edit, User, Clock, Upload, Loading } from '@element-plus/icons-vue'
+import { Download, Document, Search, School, OfficeBuilding, Briefcase, Edit, User, Clock, Upload, Loading, ChatDotRound } from '@element-plus/icons-vue'
 import { parseReason, prioTag } from '../utils/candidate'
 import MarkdownIt from 'markdown-it'
 import * as XLSX from 'xlsx'
@@ -459,6 +498,10 @@ const positions = ref([])
 const allStatuses = ref(['待跟进面试', '已跟进面试', '被其他部门锁定'])
 const selectedIds = ref([])
 
+// 团队选择
+const hrTeams = ref([])
+const selectedTeamId = ref(null)
+
 // 批量修改进度
 const batchStatusDialog = ref(false)
 const batchStatus = ref('')
@@ -488,6 +531,11 @@ const drawerVisible = ref(false)
 const drawerRow = ref(null)
 const drawerDetail = ref(null)
 const followUps = ref([])
+const followUpsLoading = ref(false)
+const commentText = ref('')
+const commentLoading = ref(false)
+const cityFilter = ref('')
+const cityOptions = ref([])
 const renderedResume = computed(() => drawerDetail.value?.resume_markdown ? md.render(drawerDetail.value.resume_markdown) : '')
 
 // 岗位详情对话框
@@ -512,10 +560,50 @@ function formatTime(isoString) {
   return d.toLocaleDateString('zh-CN')
 }
 
+const ACTION_LABELS = { status: '状态变更', interviewer: '面试官', interview_status: '面试进度', hr_remark: 'HR备注', transfer: '流转', comment: '评论' }
+function actionLabel(type) { return ACTION_LABELS[type] || type }
+
+async function submitComment() {
+  const text = commentText.value.trim()
+  if (!text || !drawerRow.value) return
+  commentLoading.value = true
+  try {
+    await api.post(`/api/candidates/${drawerRow.value.candidate_id}/comments`, { content: text })
+    commentText.value = ''
+    // refresh follow-ups
+    const res = await api.get(`/api/candidates/${drawerRow.value.candidate_id}/follow-ups`)
+    followUps.value = res.data
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '评论失败')
+  } finally { commentLoading.value = false }
+}
+
+async function fetchTeams() {
+  try {
+    const res = await api.get('/api/hr/teams')
+    hrTeams.value = res.data
+    if (hrTeams.value.length === 1) {
+      selectedTeamId.value = hrTeams.value[0].id
+    }
+  } catch (err) {
+    // 团队加载失败不阻塞页面
+  }
+}
+
+function onTeamChange() {
+  currentPage.value = 1
+  fetchStats()
+  fetchCandidates()
+  fetchPositions()
+  fetchStatuses()
+}
+
 async function fetchStats() {
   statsLoading.value = true
   try {
-    const res = await api.get('/api/hr/dashboard')
+    const params = {}
+    if (selectedTeamId.value) params.team_id = selectedTeamId.value
+    const res = await api.get('/api/hr/dashboard', { params })
     stats.value = res.data
   } catch (err) {
     ElMessage.error(err.response?.data?.detail || '获取看板数据失败')
@@ -557,12 +645,15 @@ async function fetchCandidates() {
   loading.value = true
   try {
     const params = { page: currentPage.value, page_size: pageSize.value }
+    if (selectedTeamId.value) params.team_id = selectedTeamId.value
     if (filter.value) params.interview_status = filter.value
     if (searchName.value.trim()) params.search = searchName.value.trim()
     if (positionFilter.value) params.position_id = positionFilter.value
+    if (cityFilter.value) params.city = cityFilter.value
     const res = await api.get('/api/hr/candidates', { params })
     candidates.value = res.data.items
     totalCandidates.value = res.data.total
+    if (res.data.cities) cityOptions.value = res.data.cities
   } catch (err) {
     ElMessage.error(err.response?.data?.detail || '获取候选人列表失败')
   } finally { loading.value = false }
@@ -570,7 +661,9 @@ async function fetchCandidates() {
 
 async function fetchPositions() {
   try {
-    const res = await api.get('/api/hr/positions')
+    const params = {}
+    if (selectedTeamId.value) params.team_id = selectedTeamId.value
+    const res = await api.get('/api/hr/positions', { params })
     positions.value = res.data
   } catch (err) {
     ElMessage.error(err.response?.data?.detail || '获取岗位列表失败')
@@ -579,7 +672,9 @@ async function fetchPositions() {
 
 async function fetchStatuses() {
   try {
-    const res = await api.get('/api/hr/statuses')
+    const params = {}
+    if (selectedTeamId.value) params.team_id = selectedTeamId.value
+    const res = await api.get('/api/hr/statuses', { params })
     allStatuses.value = res.data
   } catch {
     // 失败时保留默认3个状态
@@ -929,11 +1024,18 @@ function exportUnmatched() {
   ElMessage.success(`已导出 ${unmatchedItems.value.length} 条记录`)
 }
 
-onMounted(() => { fetchStats(); fetchCandidates(); fetchPositions(); fetchStatuses() })
+onMounted(async () => {
+  await fetchTeams()
+  fetchStats()
+  fetchCandidates()
+  fetchPositions()
+  fetchStatuses()
+})
 </script>
 
 <style scoped>
 .hr-page { max-width: 1400px; }
+.team-selector { margin-bottom: 16px; }
 .page-header { margin-bottom: 24px; }
 .page-title { font-size: 22px; font-weight: 700; color: var(--text-primary); }
 .page-desc { color: var(--text-secondary); font-size: 14px; margin-top: 4px; }
@@ -1329,4 +1431,16 @@ onMounted(() => { fetchStats(); fetchCandidates(); fetchPositions(); fetchStatus
 .import-summary { display: flex; gap: 12px; margin-bottom: 8px; }
 .text-muted { color: var(--text-muted); }
 .text-success { color: #16a34a; font-weight: 500; }
+
+/* 操作记录时间线 */
+.comment-input { margin-bottom: 12px; }
+.follow-up-timeline { display: flex; flex-direction: column; gap: 10px; max-height: 350px; overflow-y: auto; }
+.fu-item { padding: 8px 10px; border-radius: 6px; }
+.fu-action { background: #f9fafb; }
+.fu-comment { background: #eff6ff; }
+.fu-header { display: flex; justify-content: space-between; margin-bottom: 4px; }
+.fu-user { font-size: 12px; font-weight: 600; color: #374151; }
+.fu-time { font-size: 11px; color: #9ca3af; }
+.fu-bubble { font-size: 13px; color: #1e40af; line-height: 1.5; }
+.fu-desc { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #6b7280; flex-wrap: wrap; }
 </style>

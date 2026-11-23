@@ -8,8 +8,13 @@ export const useAuthStore = defineStore('auth', () => {
 
   const isLoggedIn = computed(() => !!token.value)
   const isAdmin = computed(() => user.value?.role === 'admin')
-  const isHr = computed(() => user.value?.role === 'hr')
-  const canCreatePosition = computed(() => user.value?.role === 'admin' || user.value?.role === 'leader')
+  const isManager = computed(() => user.value?.role === 'manager')
+  const isHr = computed(() => !!user.value?.has_hr_permission)
+  const hasHrPermission = computed(() => !!user.value?.has_hr_permission)
+  const hrTeamIds = computed(() => user.value?.hr_team_ids || [])
+  const isLeader = computed(() => user.value?.role === 'leader')
+  const canCreatePosition = computed(() => ['admin', 'manager', 'leader'].includes(user.value?.role))
+  const canManageUsers = computed(() => ['admin', 'manager', 'leader'].includes(user.value?.role))
 
   async function login(username, password) {
     const res = await api.post('/api/auth/login', { username, password })
@@ -44,5 +49,5 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { token, user, isLoggedIn, isAdmin, isHr, canCreatePosition, login, logout, initAuth }
+  return { token, user, isLoggedIn, isAdmin, isManager, isHr, hasHrPermission, hrTeamIds, isLeader, canCreatePosition, canManageUsers, login, logout, initAuth }
 })

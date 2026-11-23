@@ -16,7 +16,27 @@ backups/
 logs/
 
 # SSL证书
+certs
 certs/
+certs_backup/
+*.pem
+
+# 运行时文件 & 本地打包
+*.log
+*.pid
+*.db
+*.zip
+
+# 一次性脚本 & 内部工具
+backend/*_tmp.py
+backend/batch_rescore_*.py
+backend/fix_unknown_names.py
+backend/backfill_scoring.py
+maintenance.py
+recruit-info-query/
+docs/
+_verify/
+.claude/
 
 # 前端依赖 & 构建产物
 frontend/node_modules/

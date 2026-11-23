@@ -101,7 +101,7 @@ const statCards = computed(() => [
   { label: '候选人总数', value: stats.value.total_candidates ?? '-', icon: 'User', bg: 'linear-gradient(135deg,#06b6d4,#67e8f9)' },
   { label: '待筛选', value: stats.value.pending_candidates ?? '-', icon: 'Clock', bg: 'linear-gradient(135deg,#f59e0b,#fbbf24)' },
   { label: '今日新增', value: stats.value.today_new_candidates ?? '-', icon: 'TrendCharts', bg: 'linear-gradient(135deg,#10b981,#6ee7b7)' },
-  { label: '已通过', value: stats.value.approved_candidates ?? '-', icon: 'SuccessFilled', bg: 'linear-gradient(135deg,#22c55e,#86efac)' },
+  { label: '已通过', value: stats.value.exported_candidates ?? '-', icon: 'SuccessFilled', bg: 'linear-gradient(135deg,#22c55e,#86efac)' },
   { label: '已淘汰', value: stats.value.rejected_candidates ?? '-', icon: 'CircleCloseFilled', bg: 'linear-gradient(135deg,#ef4444,#fca5a5)' },
 ])
 

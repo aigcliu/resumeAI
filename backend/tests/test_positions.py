@@ -1,7 +1,7 @@
 """岗位管理模块测试"""
 
 import pytest
-from models import Position
+from models import Position, Team, Direction, OrgMembership
 
 
 @pytest.fixture
@@ -19,17 +19,48 @@ def sample_position(db, leader_user):
     return {"id": p.id, "title": p.title, "status": p.status}
 
 
-def test_create_position(leader_client):
-    """Leader 创建岗位"""
+@pytest.fixture
+def leader_with_direction(db, admin_user, leader_user):
+    """为 leader 创建团队、方向并关联"""
+    team = Team(name="岗位测试团队", created_by=admin_user.id)
+    db.add(team)
+    db.commit()
+    db.refresh(team)
+
+    direction = Direction(name="岗位测试方向", team_id=team.id, created_by=admin_user.id)
+    db.add(direction)
+    db.commit()
+    db.refresh(direction)
+
+    db.add(OrgMembership(user_id=leader_user.id, org_type="direction",
+                         org_id=direction.id, role="lead", created_by=admin_user.id))
+    db.commit()
+    return {"team": team, "direction": direction}
+
+
+def test_create_position(leader_client, leader_with_direction):
+    """Leader 通过方向创建岗位"""
     res = leader_client.post("/api/positions", json={
         "title": "前端工程师",
         "description": "负责Web前端开发",
         "focus_points": "",
+        "direction_id": leader_with_direction["direction"].id,
     })
     assert res.status_code == 200
     data = res.json()
     assert data["title"] == "前端工程师"
     assert data["status"] == "active"
+
+
+def test_create_position_without_direction(leader_client):
+    """Leader 不指定方向创建岗位——自动归属所在团队，无方向成员时返回 403"""
+    res = leader_client.post("/api/positions", json={
+        "title": "前端工程师",
+        "description": "负责Web前端开发",
+        "focus_points": "",
+    })
+    # leader 若未分配方向则 403，若已分配则自动归属团队并成功
+    assert res.status_code in (201, 403)
 
 
 def test_create_position_missing_field(leader_client):

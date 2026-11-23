@@ -47,7 +47,50 @@ def override_get_db():
 app.dependency_overrides[get_db] = override_get_db
 
 # 全局 TestClient 实例
-_test_client = TestClient(app)
+_raw_test_client = TestClient(app)
+
+
+class UnwrappingTestClient:
+    """代理 TestClient，自动解包标准响应信封 {code, message, data}"""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    @property
+    def headers(self):
+        return self._inner.headers
+
+    def _unwrap(self, response):
+        if 200 <= response.status_code < 300:
+            try:
+                data = response.json()
+                if isinstance(data, dict) and "code" in data and "data" in data:
+                    inner_data = data["data"]
+                    original_json = response.json
+                    def patched_json(**kwargs):
+                        return inner_data
+                    response.json = patched_json
+            except Exception:
+                pass
+        return response
+
+    def get(self, *args, **kwargs):
+        return self._unwrap(self._inner.get(*args, **kwargs))
+
+    def post(self, *args, **kwargs):
+        return self._unwrap(self._inner.post(*args, **kwargs))
+
+    def put(self, *args, **kwargs):
+        return self._unwrap(self._inner.put(*args, **kwargs))
+
+    def delete(self, *args, **kwargs):
+        return self._unwrap(self._inner.delete(*args, **kwargs))
+
+    def patch(self, *args, **kwargs):
+        return self._unwrap(self._inner.patch(*args, **kwargs))
+
+
+_test_client = UnwrappingTestClient(_raw_test_client)
 
 
 @pytest.fixture(scope="function", autouse=True)

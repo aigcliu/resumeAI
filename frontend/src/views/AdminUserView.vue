@@ -17,9 +17,15 @@
         <el-table-column prop="display_name" label="姓名" min-width="120" />
         <el-table-column label="角色" width="120" align="center">
           <template #default="{ row }">
-            <el-tag :type="{ admin: 'danger', leader: 'primary', member: 'success', hr: 'warning' }[row.role] || 'info'" size="small" effect="dark">
-              {{ { admin: '管理员', leader: 'Leader', member: '成员', hr: 'HR' }[row.role] || row.role }}
+            <el-tag :type="{ admin: 'danger', manager: '', leader: 'primary', member: 'success' }[row.role] || 'info'" size="small" effect="dark">
+              {{ { admin: '管理员', manager: '团队经理', leader: 'Leader', member: '成员' }[row.role] || row.role }}
             </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="归属组织" min-width="160">
+          <template #default="{ row }">
+            <span v-if="row.org_info" class="org-info-text">{{ row.org_info }}</span>
+            <span v-else class="text-muted">-</span>
           </template>
         </el-table-column>
         <el-table-column label="创建时间" min-width="160">
@@ -38,23 +44,37 @@
     <el-dialog v-model="showDialog" :title="editingId ? '编辑用户' : '创建用户'" width="450px" :close-on-click-modal="false" @closed="resetForm">
       <el-form ref="formRef" :model="form" :rules="currentRules" label-position="top">
         <el-form-item label="用户名" prop="username" v-if="!editingId">
-          <el-input v-model="form.username" placeholder="登录用户名" />
+          <el-input v-model="form.username" placeholder="建议填邮箱前缀" />
         </el-form-item>
         <el-form-item v-if="editingId" label="用户名">
           <el-input :model-value="editingUsername" disabled />
         </el-form-item>
+        <el-form-item label="姓名" prop="display_name">
+          <el-input v-model="form.display_name" placeholder="填入中文名" />
+        </el-form-item>
         <el-form-item :label="editingId ? '新密码（留空则不修改）' : '密码'" :prop="editingId ? '' : 'password'">
           <el-input v-model="form.password" type="password" :placeholder="editingId ? '留空则不修改密码' : '登录密码'" show-password />
         </el-form-item>
-        <el-form-item v-if="editingId" label="姓名" prop="display_name">
-          <el-input v-model="form.display_name" placeholder="显示姓名" />
-        </el-form-item>
         <el-form-item label="角色" prop="role">
-          <el-select v-model="form.role" style="width: 100%">
-            <el-option value="leader" label="Leader（可创建岗位）" />
-            <el-option value="member" label="成员（仅查看和操作被授权岗位）" />
-            <el-option value="hr" label="HR（管理已导出候选人的面试进度）" />
-            <el-option value="admin" label="管理员" />
+          <el-select v-model="form.role" style="width: 100%" @change="handleRoleChange">
+            <template v-if="editingId">
+              <el-option value="admin" label="管理员" />
+              <el-option value="manager" label="团队经理（管理团队和方向）" />
+              <el-option value="leader" label="Leader（方向负责人，可创建岗位）" />
+              <el-option value="member" label="成员（仅查看和操作被授权岗位）" />
+            </template>
+            <template v-else>
+              <el-option value="manager" label="团队经理（管理团队和方向）" />
+              <el-option value="leader" label="Leader（方向负责人，可创建岗位）" />
+              <el-option value="member" label="成员（仅查看和操作被授权岗位）" />
+            </template>
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="!editingId && form.role === 'leader'" label="归属方向" prop="direction_id">
+          <el-select v-model="form.direction_id" placeholder="选择方向" style="width: 100%" filterable>
+            <el-option-group v-for="team in orgTree" :key="team.id" :label="team.name">
+              <el-option v-for="dir in team.directions" :key="dir.id" :label="dir.name" :value="dir.id" />
+            </el-option-group>
           </el-select>
         </el-form-item>
       </el-form>
@@ -74,28 +94,44 @@ import api from '../api'
 const loading = ref(false)
 const saving = ref(false)
 const users = ref([])
+const orgTree = ref([])
 const showDialog = ref(false)
 const editingId = ref(null)
 const editingUsername = ref('')
 const formRef = ref()
-const form = reactive({ username: '', password: '', display_name: '', role: 'member' })
+const form = reactive({ username: '', password: '', display_name: '', role: 'member', direction_id: null })
 
 const createRules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
+  display_name: [{ required: true, message: '请输入姓名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }, { min: 4, message: '密码至少4位', trigger: 'blur' }],
   role: [{ required: true, message: '请选择角色', trigger: 'change' }],
+  direction_id: [{ required: true, message: '请选择归属方向', trigger: 'change' }],
 }
 const editRules = {
   display_name: [{ required: true, message: '请输入姓名', trigger: 'blur' }],
   role: [{ required: true, message: '请选择角色', trigger: 'change' }],
 }
-const currentRules = computed(() => editingId.value ? editRules : createRules)
+const currentRules = computed(() => {
+  if (editingId.value) return editRules
+  const rules = { ...createRules }
+  if (form.role !== 'leader') delete rules.direction_id
+  return rules
+})
 
 const fmtDate = iso => iso ? new Date(iso).toLocaleString('zh-CN') : ''
 
 async function fetchUsers() {
   loading.value = true
   try { users.value = (await api.get('/api/auth/users')).data } finally { loading.value = false }
+}
+
+async function fetchOrgTree() {
+  try { orgTree.value = (await api.get('/api/org/tree', { _skipErrorToast: true })).data } catch {}
+}
+
+function handleRoleChange() {
+  if (form.role !== 'leader') form.direction_id = null
 }
 
 function openCreate() {
@@ -116,7 +152,7 @@ function openEdit(row) {
 function resetForm() {
   editingId.value = null
   editingUsername.value = ''
-  Object.assign(form, { username: '', password: '', display_name: '', role: 'member' })
+  Object.assign(form, { username: '', password: '', display_name: '', role: 'member', direction_id: null })
 }
 
 async function handleSave() {
@@ -129,7 +165,9 @@ async function handleSave() {
       await api.put(`/api/auth/users/${editingId.value}`, payload)
       ElMessage.success('用户信息已更新')
     } else {
-      await api.post('/api/auth/users', form)
+      const payload = { username: form.username, password: form.password, role: form.role, display_name: form.display_name }
+      if (form.role === 'leader' && form.direction_id) payload.direction_id = form.direction_id
+      await api.post('/api/auth/users', payload)
       ElMessage.success('用户创建成功')
     }
     showDialog.value = false
@@ -144,7 +182,7 @@ async function handleDelete(row) {
   fetchUsers()
 }
 
-onMounted(fetchUsers)
+onMounted(() => { fetchUsers(); fetchOrgTree() })
 </script>
 
 <style scoped>
@@ -152,4 +190,6 @@ onMounted(fetchUsers)
 .page-title { font-size: 22px; font-weight: 700; margin-bottom: 4px; }
 .page-desc { color: var(--text-secondary); font-size: 14px; }
 .table-card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-md); overflow: hidden; }
+.text-muted { color: var(--text-muted); font-size: 13px; }
+.org-info-text { font-size: 13px; color: var(--text-secondary); }
 </style>

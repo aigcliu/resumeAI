@@ -17,94 +17,119 @@
           <span class="logo-text">Resume<span class="logo-text-ai">AI</span></span>
         </div>
         <nav class="nav-links">
-          <router-link :to="authStore.isHr ? '/hr' : '/positions'" class="nav-link" active-class="active">
+          <router-link to="/positions" class="nav-link" active-class="active">
             <el-icon><Briefcase /></el-icon>
-            <span>{{ authStore.isHr ? '面试管理' : '岗位管理' }}</span>
+            <span>岗位管理</span>
           </router-link>
+          <router-link v-if="authStore.hasHrPermission" to="/hr" class="nav-link" active-class="active">
+            <el-icon><List /></el-icon>
+            <span>面试管理</span>
+          </router-link>
+          <template v-if="authStore.isManager">
+            <router-link to="/manager/dashboard" class="nav-link" active-class="active">
+              <el-icon><Monitor /></el-icon>
+              <span>数据看板</span>
+            </router-link>
+            <router-link to="/manager/users" class="nav-link" active-class="active">
+              <el-icon><User /></el-icon>
+              <span>用户管理</span>
+            </router-link>
+          </template>
+          <template v-if="authStore.isLeader">
+            <router-link v-if="!authStore.hasHrPermission" to="/leader/interview-board" class="nav-link" active-class="active">
+              <el-icon><List /></el-icon>
+              <span>面试看板</span>
+            </router-link>
+            <router-link to="/manager/users" class="nav-link" active-class="active">
+              <el-icon><User /></el-icon>
+              <span>用户管理</span>
+            </router-link>
+          </template>
           <template v-if="authStore.isAdmin">
+            <router-link to="/manager/dashboard" class="nav-link" active-class="active">
+              <el-icon><TrendCharts /></el-icon>
+              <span>数据看板</span>
+            </router-link>
+            <router-link to="/admin/org" class="nav-link" active-class="active">
+              <el-icon><OfficeBuilding /></el-icon>
+              <span>组织管理</span>
+            </router-link>
             <router-link to="/admin/dashboard" class="nav-link" active-class="active">
               <el-icon><Monitor /></el-icon>
               <span>系统监控</span>
-            </router-link>
-            <router-link to="/admin/analytics" class="nav-link" active-class="active">
-              <el-icon><TrendCharts /></el-icon>
-              <span>数据分析</span>
             </router-link>
             <router-link to="/admin/users" class="nav-link" active-class="active">
               <el-icon><User /></el-icon>
               <span>用户管理</span>
             </router-link>
+            <router-link to="/admin/hr-permissions" class="nav-link" active-class="active">
+              <el-icon><Stamp /></el-icon>
+              <span>HR权限</span>
+            </router-link>
           </template>
         </nav>
       </div>
       <div class="header-right">
-        <el-button v-if="!authStore.isHr" text class="help-btn" @click="helpVisible = true">
+        <el-button text class="help-btn" @click="helpVisible = true">
           <el-icon><QuestionFilled /></el-icon>
           <span>使用指南</span>
         </el-button>
-        <el-dropdown trigger="click" @command="handleCommand">
-          <div class="user-info user-trigger">
-            <el-icon><UserFilled /></el-icon>
-            <span>{{ authStore.user?.display_name }}</span>
-            <span :class="['role-tag', { admin: 'admin', leader: 'leader', member: 'member', hr: 'hr' }[authStore.user?.role] || 'leader']">
-              {{ { admin: '管理员', leader: 'Leader', member: '成员', hr: 'HR' }[authStore.user?.role] || authStore.user?.role }}
-            </span>
-            <el-icon class="arrow-icon"><ArrowDown /></el-icon>
-          </div>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="password"><el-icon><Lock /></el-icon>修改密码</el-dropdown-item>
-              <el-dropdown-item command="logout" divided><el-icon><SwitchButton /></el-icon>退出登录</el-dropdown-item>
-            </el-dropdown-menu>
+        <!-- 通知中心 -->
+        <el-popover ref="notifPopoverRef" placement="bottom-end" :width="380" trigger="click" popper-class="notif-popover" @show="onNotifShow">
+          <template #reference>
+            <el-badge :value="unreadCount" :hidden="!unreadCount" :max="99" class="notif-badge">
+              <el-button text class="notif-btn">
+                <el-icon :size="18"><Bell /></el-icon>
+              </el-button>
+            </el-badge>
           </template>
-        </el-dropdown>
+          <div class="notif-panel">
+            <div class="notif-hd">
+              <span class="notif-hd-title">通知中心</span>
+              <div class="notif-hd-actions">
+                <el-button v-if="unreadCount" text size="small" type="primary" @click="markAllRead">全部已读</el-button>
+                <el-button v-if="notifications.length" text size="small" type="danger" @click="clearAll">清空</el-button>
+              </div>
+            </div>
+            <div class="notif-list" v-if="notifications.length">
+              <div v-for="n in notifications" :key="n.id" class="notif-item" :class="{ unread: !n.is_read }" @click="handleNotifClick(n)">
+                <div class="notif-dot" v-if="!n.is_read" />
+                <div class="notif-body">
+                  <div class="notif-item-title">{{ n.title }}</div>
+                  <div class="notif-item-desc" v-if="n.content">{{ n.content }}</div>
+                  <div class="notif-item-time">{{ timeAgo(n.created_at) }}</div>
+                </div>
+                <el-icon class="notif-del" @click.stop="deleteNotif(n)"><Close /></el-icon>
+              </div>
+            </div>
+            <div v-else class="notif-empty">暂无通知</div>
+          </div>
+        </el-popover>
+        <div class="user-area">
+          <span v-if="authStore.user?.org_info" class="org-info-badge">{{ authStore.user.org_info }}</span>
+          <span :class="['role-tag', { admin: 'admin', manager: 'manager', leader: 'leader', member: 'member' }[authStore.user?.role] || 'member']">
+            {{ { admin: '管理员', manager: '团队经理', leader: 'Leader', member: '成员' }[authStore.user?.role] || authStore.user?.role }}
+          </span>
+          <el-dropdown trigger="click" @command="handleCommand">
+            <div class="user-trigger">
+              <el-icon><UserFilled /></el-icon>
+              <span>{{ authStore.user?.display_name }}</span>
+              <el-icon class="arrow-icon"><ArrowDown /></el-icon>
+            </div>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="password"><el-icon><Lock /></el-icon>修改密码</el-dropdown-item>
+                <el-dropdown-item command="logout" divided><el-icon><SwitchButton /></el-icon>退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
       </div>
     </div>
   </header>
 
   <el-drawer v-model="helpVisible" title="使用指南" size="520px" :append-to-body="true">
-    <!-- HR 角色使用指南 -->
-    <div class="help-content" v-if="authStore.isHr">
-      <h3>1. 登录系统</h3>
-      <p>浏览器打开系统地址，输入管理员分配的<strong>用户名</strong>和<strong>密码</strong>登录。</p>
-
-      <h3>2. 面试管理</h3>
-      <p>登录后进入面试管理页，显示管理员授权给你的岗位。点击岗位卡片进入候选人列表。</p>
-      <p class="help-tip">你看到的是业务团队已确认要面试的候选人。</p>
-
-      <h3>3. 候选人列表</h3>
-      <p>列表中展示所有已确认面试的候选人及其信息。</p>
-      <ul>
-        <li>按<strong>面试进度</strong>筛选：待安排面试、已安排面试、被其他部门锁定</li>
-        <li>按<strong>姓名</strong>搜索</li>
-        <li><strong>更新面试进度</strong>：在「面试进度」列下拉选择当前状态</li>
-        <li><strong>填写备注</strong>：在「HR备注」列填写候选人的其他情况（如联系方式、时间偏好等）</li>
-        <li><strong>下载简历</strong>：勾选候选人后点击「下载简历」</li>
-      </ul>
-
-      <h3>4. 候选人详情</h3>
-      <p>点击候选人姓名，右侧滑出面板查看详细信息和完整简历，支持上下切换候选人快速浏览。</p>
-
-      <h3>5. 面试进度说明</h3>
-      <ul>
-        <li><strong>待安排面试</strong>：候选人刚导出，等待 HR 联系安排面试时间</li>
-        <li><strong>已安排面试</strong>：已与候选人确认面试时间</li>
-        <li><strong>被其他部门锁定</strong>：候选人已被其他部门优先锁定</li>
-      </ul>
-
-      <h3>6. 修改密码</h3>
-      <p>点击右上角姓名 → 「修改密码」。</p>
-
-      <h3>常见问题</h3>
-      <div class="help-faq">
-        <p><strong>Q：为什么看不到某个岗位？</strong></p>
-        <p>A：你只能看到管理员授权给你的岗位，如需查看其他岗位请联系管理员。</p>
-        <p><strong>Q：面试官是谁安排的？</strong></p>
-        <p>A：面试官由业务团队 Leader 在导出前指定，你可以在候选人详情中查看。</p>
-      </div>
-    </div>
-    <!-- Leader/成员/管理员 使用指南 -->
-    <div class="help-content" v-else>
+    <div class="help-content">
       <h3>1. 登录系统</h3>
       <p>浏览器打开系统地址，输入管理员分配的<strong>用户名</strong>和<strong>密码</strong>登录。</p>
 
@@ -140,6 +165,10 @@
 
       <h3>常见问题</h3>
       <div class="help-faq">
+        <p><strong>Q：怎样让系统自动接收我在Boss直聘上的简历？</strong></p>
+        <p>A：系统通过定期从邮箱拉取简历来工作，主要支持 <strong>Boss直聘</strong> 平台。你需要将 Boss直聘 上接收简历的邮箱修改为 <strong>{{ resumeInbox }}</strong>。修改邮箱时平台会要求输入验证码，请联系 <strong>管理员</strong> 获取验证码完成设置。绑定邮箱后，你还需要在 Boss直聘 上与候选人沟通并<strong>邀请候选人投递简历</strong>，或开通道具卡让候选人自动投递，简历才会通过邮件同步到系统。注意：Boss直聘发布的岗位名务必与系统中发布的岗位名<strong>一模一样</strong>，否则系统无法自动匹配到对应岗位。</p>
+        <p><strong>Q：没有Boss直聘，或者在其他渠道收集简历怎么办？</strong></p>
+        <p>A：请候选人将简历发送到 <strong>{{ resumeInbox }}</strong>，邮件主题和简历附件名称格式为「<strong>岗位名+姓名</strong>」，例如「后端开发工程师-张三」。注意：岗位名务必与系统中发布的 JD 名称<strong>一模一样</strong>，否则系统无法自动匹配到对应岗位。</p>
         <p><strong>Q：为什么看不到某个岗位？</strong></p>
         <p>A：你只能看到自己创建的和管理员授权的岗位，如需查看其他岗位请联系管理员。</p>
         <p><strong>Q：候选人分数怎么来的？</strong></p>
@@ -172,7 +201,7 @@
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
+import { ref, reactive, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
@@ -182,6 +211,7 @@ const router = useRouter()
 const authStore = useAuthStore()
 
 const helpVisible = ref(false)
+const resumeInbox = ref('管理员配置的收件邮箱')
 const pwdVisible = ref(false)
 const pwdLoading = ref(false)
 const pwdFormRef = ref()
@@ -227,6 +257,108 @@ async function submitPassword() {
 function handleLogout() {
   authStore.logout()
   router.push('/login')
+}
+
+// ── 通知中心 ──
+const notifPopoverRef = ref()
+const unreadCount = ref(0)
+const notifications = ref([])
+let notifTimer = null
+
+function onNotifShow() {
+  fetchNotifications()
+}
+
+async function fetchResumeInbox() {
+  try {
+    const res = await api.get('/api/system/resume-inbox', { _skipErrorToast: true })
+    if (res.data.email) resumeInbox.value = res.data.email
+  } catch {}
+}
+
+async function fetchNotifications() {
+  try {
+    const res = await api.get('/api/notifications', { params: { page_size: 20 }, _skipErrorToast: true })
+    unreadCount.value = res.data.unread_count
+    notifications.value = res.data.items
+  } catch {}
+}
+
+async function handleNotifClick(n) {
+  if (!n.is_read) {
+    try {
+      await api.post(`/api/notifications/${n.id}/read`)
+      n.is_read = true
+      unreadCount.value = Math.max(0, unreadCount.value - 1)
+    } catch {}
+  }
+  notifPopoverRef.value?.hide()
+  if (n.link) router.push(n.link)
+}
+
+async function markAllRead() {
+  try {
+    await api.post('/api/notifications/read-all')
+    notifications.value.forEach(n => { n.is_read = true })
+    unreadCount.value = 0
+  } catch {}
+}
+
+async function deleteNotif(n) {
+  try {
+    await api.delete(`/api/notifications/${n.id}`)
+    if (!n.is_read) unreadCount.value = Math.max(0, unreadCount.value - 1)
+    notifications.value = notifications.value.filter(item => item.id !== n.id)
+  } catch {}
+}
+
+async function clearAll() {
+  try {
+    await api.delete('/api/notifications')
+    notifications.value = []
+    unreadCount.value = 0
+  } catch {}
+}
+
+function timeAgo(isoStr) {
+  const now = new Date()
+  const t = new Date(isoStr)
+  const diffSec = Math.floor((now - t) / 1000)
+  if (diffSec < 60) return '刚刚'
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return `${diffMin} 分钟前`
+  const diffHour = Math.floor(diffMin / 60)
+  if (diffHour < 24) return `${diffHour} 小时前`
+  const diffDay = Math.floor(diffHour / 24)
+  if (diffDay < 30) return `${diffDay} 天前`
+  return t.toLocaleDateString('zh-CN')
+}
+
+onMounted(() => {
+  fetchResumeInbox()
+  fetchNotifications()
+  notifTimer = setInterval(fetchNotifications, 60000)
+  // 监听 SSE 实时通知
+  window.addEventListener('sse-notification', onSseNotification)
+})
+onUnmounted(() => {
+  if (notifTimer) clearInterval(notifTimer)
+  window.removeEventListener('sse-notification', onSseNotification)
+})
+
+function onSseNotification(e) {
+  const data = e.detail
+  unreadCount.value++
+  // 将新通知插入列表头部
+  notifications.value.unshift({
+    id: data.id,
+    title: data.title,
+    content: data.content || '',
+    link: data.link || '',
+    is_read: false,
+    created_at: new Date().toISOString(),
+  })
+  ElMessage.info({ message: data.title, duration: 3000 })
 }
 </script>
 
@@ -318,14 +450,17 @@ function handleLogout() {
   align-items: center;
   gap: 16px;
 }
-.user-info {
+.user-area {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
-  color: var(--text-secondary);
 }
 .user-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--text-secondary);
   cursor: pointer;
   padding: 4px 8px;
   border-radius: var(--radius-sm);
@@ -350,6 +485,10 @@ function handleLogout() {
   background: #fef2f2;
   color: #dc2626;
 }
+.role-tag.manager {
+  background: #faf5ff;
+  color: #7c3aed;
+}
 .role-tag.leader {
   background: #eff6ff;
   color: #2563eb;
@@ -358,9 +497,13 @@ function handleLogout() {
   background: #f0fdf4;
   color: #16a34a;
 }
-.role-tag.hr {
-  background: #fef3c7;
-  color: #d97706;
+.org-info-badge {
+  font-size: 12px;
+  color: var(--text-muted);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .help-btn {
   font-size: 14px;
@@ -414,4 +557,32 @@ function handleLogout() {
 .help-faq p {
   margin: 4px 0;
 }
+/* scoped: 铃铛按钮和角标 */
+.notif-badge { display: flex; align-items: center; }
+.notif-btn { font-size: 16px; color: var(--text-secondary); padding: 6px; }
+.notif-btn:hover { color: var(--accent-primary); }
+</style>
+
+<!-- 通知弹出面板样式（teleport 到 body，不能 scoped） -->
+<style>
+.notif-popover { padding: 0 !important; }
+.notif-panel { max-height: 440px; display: flex; flex-direction: column; }
+.notif-hd { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px 10px; border-bottom: 1px solid #f0f0f0; }
+.notif-hd-title { font-size: 15px; font-weight: 600; color: #1f2937; }
+.notif-list { overflow-y: auto; max-height: 380px; padding: 4px 0; }
+.notif-item { display: flex; align-items: flex-start; gap: 10px; padding: 10px 16px; cursor: pointer; transition: background 0.15s; }
+.notif-item:hover { background: #f9fafb; }
+.notif-item.unread { background: #eff6ff; }
+.notif-item.unread:hover { background: #dbeafe; }
+.notif-dot { width: 8px; height: 8px; border-radius: 50%; background: #3b82f6; flex-shrink: 0; margin-top: 6px; }
+.notif-body { flex: 1; min-width: 0; }
+.notif-item-title { font-size: 13px; font-weight: 600; color: #1f2937; line-height: 1.4; }
+.notif-item-desc { font-size: 12px; color: #6b7280; margin-top: 2px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.notif-item-time { font-size: 11px; color: #9ca3af; margin-top: 4px; }
+.notif-empty { text-align: center; padding: 40px 0; color: #9ca3af; font-size: 13px; }
+.notif-hd-actions { display: flex; gap: 4px; }
+.notif-item { position: relative; }
+.notif-del { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-size: 14px; color: #d1d5db; cursor: pointer; opacity: 0; transition: all 0.15s; }
+.notif-item:hover .notif-del { opacity: 1; }
+.notif-del:hover { color: #ef4444; }
 </style>

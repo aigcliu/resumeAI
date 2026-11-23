@@ -63,8 +63,15 @@ def export_interview_package(
         bottom=Side(style="thin"),
     )
 
-    headers = ["序号", "候选人姓名", "一面面试官", "二面面试官", "三面面试官"]
-    col_widths = [6, 14, 14, 14, 14]
+    # 校招候选人带编号，仅当本次导出存在编号时才加该列，避免社招岗位多出空列
+    has_candidate_no = any(c.candidate_no for c in approved)
+    headers = ["序号"]
+    col_widths = [6]
+    if has_candidate_no:
+        headers.append("编号")
+        col_widths.append(16)
+    headers += ["候选人姓名", "一面面试官", "二面面试官", "三面面试官"]
+    col_widths += [14, 14, 14, 14]
 
     for col_idx, (header, width) in enumerate(zip(headers, col_widths), 1):
         cell = ws.cell(row=1, column=col_idx, value=header)
@@ -76,8 +83,10 @@ def export_interview_package(
 
     # 填充数据
     for row_idx, c in enumerate(approved, 2):
-        row_data = [
-            row_idx - 1,
+        row_data = [row_idx - 1]
+        if has_candidate_no:
+            row_data.append(c.candidate_no or "")
+        row_data += [
             c.name,
             c.interviewer_round1 or "",
             c.interviewer_round2 or "",
@@ -181,8 +190,15 @@ def hr_export_interview_list(
         bottom=Side(style="thin"),
     )
 
-    headers = ["序号", "姓名", "面试岗位", "一面面试官", "二面面试官", "三面面试官"]
-    col_widths = [6, 12, 20, 14, 14, 14]
+    # 校招候选人带编号，仅当本次导出存在编号时才加该列
+    has_candidate_no = any(c.candidate_no for c in candidates)
+    headers = ["序号"]
+    col_widths = [6]
+    if has_candidate_no:
+        headers.append("编号")
+        col_widths.append(16)
+    headers += ["姓名", "面试岗位", "一面面试官", "二面面试官", "三面面试官"]
+    col_widths += [12, 20, 14, 14, 14]
 
     for col_idx, (header, width) in enumerate(zip(headers, col_widths), 1):
         cell = ws.cell(row=1, column=col_idx, value=header)
@@ -196,8 +212,10 @@ def hr_export_interview_list(
     row_idx = 2
     for c in candidates:
         pos = c.position
-        row_data = [
-            row_idx - 1,
+        row_data = [row_idx - 1]
+        if has_candidate_no:
+            row_data.append(c.candidate_no or "")
+        row_data += [
             c.name,
             pos.title if pos else "",
             c.interviewer_round1 or "",

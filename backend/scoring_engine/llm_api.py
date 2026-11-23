@@ -11,10 +11,11 @@
 所有配置通过 .env 环境变量统一管理：
 - LLM_BASE_URL、LLM_API_KEY、LLM_MODEL
 - LLM_TEMPERATURE、LLM_MAX_TOKENS、LLM_TOP_P
+- LLM_MODEL_FALLBACKS：主模型不可用时的降级模型列表
 
 学校档次和加分项配置见 scoring_engine/school_config.json，可按需自定义。
 
-失败自动重试最多3次。
+失败自动重试最多3次，同一模型重试耗尽后自动降级到备用模型。
 """
 
 import json
@@ -22,6 +23,8 @@ import logging
 import time
 from pathlib import Path
 from openai import OpenAI
+
+from config import settings
 
 logger = logging.getLogger("llm_api")
 
@@ -61,8 +64,26 @@ def _build_school_prompt_section() -> str:
     return "\n".join(lines)
 
 
+def _lookup_school_tier(school: str) -> tuple[str, int] | None:
+    """按校名全称在本地档次名单里查档次，返回 (档次名, 基础分)
+
+    LLM 偶尔会漏返回 edu_list，此时用本地名单兜底，避免基础分被默认成"普通本科"。
+    """
+    if not school:
+        return None
+    school = school.strip()
+    for tier in _load_school_config()["school_tiers"]:
+        names = []
+        for schools in tier.get("schools", {}).values():
+            names.extend(schools)
+        names.extend(tier.get("extra_schools", []))
+        # 严格全称匹配，避免"西安电子科技大学"命中"电子科技大学"
+        if any(school == n or school == n.split("（")[0] for n in names):
+            return tier["name"], tier["base_score"]
+    return None
+
+
 def _build_bonus_prompt_section() -> str:
-    """从 school_config.json 动态生成 prompt 中的加分项部分"""
     cfg = _load_school_config()
     lines = []
     for item in cfg["bonus_items"]:
@@ -86,7 +107,7 @@ def _build_bonus_prompt_section() -> str:
 
 
 def _create_client(base_url: str, api_key: str) -> OpenAI:
-    return OpenAI(base_url=base_url, api_key=api_key)
+    return OpenAI(base_url=base_url, api_key=api_key, timeout=120.0)
 
 
 def _call_llm(
@@ -97,7 +118,28 @@ def _call_llm(
     max_tokens: int = 2000,
     top_p: float | None = 0.9,
 ) -> str:
-    """调用 LLM API，带重试机制"""
+    """调用 LLM API，带重试机制；主模型全部重试失败后依次降级到备用模型"""
+    models = [model] + [m for m in settings.LLM_MODEL_FALLBACKS if m != model]
+    last_error = None
+    for idx, current_model in enumerate(models):
+        if idx > 0:
+            logger.error("模型 %s 不可用，降级到备用模型 %s（原因: %s）", models[idx - 1], current_model, last_error)
+        try:
+            return _call_one_model(client, messages, current_model, temperature, max_tokens, top_p)
+        except RuntimeError as e:
+            last_error = str(e)
+    raise RuntimeError(f"LLM API调用失败（已尝试模型: {', '.join(models)}）: {last_error}")
+
+
+def _call_one_model(
+    client: OpenAI,
+    messages: list[dict],
+    model: str,
+    temperature: float,
+    max_tokens: int,
+    top_p: float | None,
+) -> str:
+    """用指定模型调用一次（内部带 MAX_RETRIES 次重试）"""
     last_error = None
     for attempt in range(1, MAX_RETRIES + 1):
         try:
@@ -126,6 +168,34 @@ def _call_llm(
             if attempt < MAX_RETRIES:
                 time.sleep(RETRY_DELAY * attempt)
     raise RuntimeError(f"LLM API调用失败（已重试{MAX_RETRIES}次, model={model}）: {last_error}")
+
+
+def extract_name_only(base_url: str, api_key: str, model: str, resume_text: str,
+                      temperature: float = 0.0, max_tokens: int = 200) -> str:
+    """仅从简历文本中提取候选人姓名
+
+    OCR 偶尔会漏掉简历页眉里的姓名，此时用本地直接提取的文本再问一次，成本很低。
+    """
+    if not resume_text.strip():
+        return ""
+    client = _create_client(base_url, api_key)
+    messages = [
+        {"role": "system", "content": "你是简历信息提取助手，只输出候选人姓名本身，不要任何解释。"},
+        {"role": "user", "content": (
+            "从下面的简历文本中找出候选人的姓名，只输出姓名。"
+            "如果确实找不到姓名，输出：未知\n\n"
+            f"{resume_text[:3000]}"
+        )},
+    ]
+    try:
+        raw = _call_llm(client, messages, model, temperature, max_tokens, top_p=None)
+    except Exception as e:
+        logger.warning("姓名提取调用失败: %s", e)
+        return ""
+    name = raw.strip().strip("：:。.\"'` \n")
+    if not name or name == "未知" or len(name) > 20:
+        return ""
+    return name
 
 
 def _parse_json_response(text: str) -> dict:
@@ -225,8 +295,15 @@ def extract_info_and_ability(
 简历：
 """ + resume_markdown[:6000]
     messages = [{"role": "user", "content": prompt}]
-    response = _call_llm(client, messages, model, temperature, max_tokens, top_p)
-    result = _parse_json_response(response)
+    # LLM 偶尔会只返回基础信息、漏掉打分字段，此时重来一次（比拿一个默认低分更划算）
+    result = {}
+    for attempt in range(1, 3):
+        response = _call_llm(client, messages, model, temperature, max_tokens, top_p)
+        result = _parse_json_response(response)
+        if result.get("edu_list") and (result.get("ability_reason") or "").strip():
+            break
+        logger.warning("LLM 返回缺少打分字段（第%d次, model=%s, 缺失: %s）", attempt, model,
+                       [k for k in ("edu_list", "ability_reason") if not result.get(k)])
     # 后端校验：用基础分+加分项重新计算，防止LLM虚报
     result = _validate_ability_score(result)
     return result
@@ -247,17 +324,24 @@ def calculate_job_match_score(
 1. skill_match：核心技术栈/专业技能与岗位要求的匹配程度
 2. experience_match：工作/项目/实习经历与岗位职责的相关程度
 3. domain_match：行业领域与岗位方向的契合程度
-4. depth_match：专业深度，是否有突出成果（论文、专利、大型项目、竞赛获奖等）
+4. depth_match：专业深度，是否有突出成果（顶会论文、知名专利、大型项目核心贡献、竞赛获奖等）
 5. potential_match：成长潜力，学习能力和综合素质（跨领域经历、快速成长轨迹等）
 
-## 评分标准（每个维度都必须独立判断）：
-- 90-100：该维度完全匹配或远超要求
-- 70-89：该维度较好匹配，基本满足要求
-- 50-69：该维度部分匹配，有明显差距
-- 30-49：该维度匹配较弱
-- 0-29：该维度基本不匹配
+## 评分标准（严格执行，宁低勿高）：
+- 90-100：该维度完全匹配且有突出亮点，需简历中有直接、强有力的证据（极少数人能达到）
+- 75-89：该维度较好匹配，有明确相关经历且JD核心要求基本满足
+- 60-74：该维度部分匹配，有一定相关性但存在明显差距
+- 40-59：该维度匹配较弱，仅有边缘相关经历
+- 20-39：该维度基本不匹配，几乎无相关经历
+- 0-19：该维度完全不匹配
 
-注意：排除学校背景因素，仅评估经历/技能/项目。每个维度必须给出不同分数，不允许5个维度全部相同。
+## 重要原则：
+- 排除学校背景因素，仅评估经历/技能/项目
+- 每个维度必须给出不同分数，不允许5个维度全部相同
+- 简历中仅提到"了解""熟悉"某技术但无实际项目佐证的，该维度不超过55分
+- 仅有课程项目、无实习/工作/科研经历的，experience_match不超过45分
+- 无任何论文/专利/竞赛成果的，depth_match不超过40分
+- 默认起点不是60分，而是30分，有证据才加分
 
 理由要求：必须分【优势】和【不足】两部分，各1-2条，每条不超过20字，用分号分隔。务必简短。
 
@@ -306,6 +390,21 @@ def _validate_ability_score(result: dict) -> dict:
 
     # ---- 1. 从 edu_list 重新计算基础分（本科70%权重 + 其余30%权重） ----
     edu_list = result.get("edu_list", [])
+    if not edu_list:
+        # LLM 漏返回 edu_list 时，用 education 里的校名在本地档次名单里兜底，
+        # 否则基础分会被默认成 20 分，985/211 候选人会被误判成低分
+        for edu in result.get("education", []):
+            tier = _lookup_school_tier(edu.get("school", ""))
+            if tier:
+                edu_list.append({
+                    "degree": edu.get("degree", ""),
+                    "school": edu.get("school", ""),
+                    "level": tier[0],
+                    "level_score": tier[1],
+                })
+        if edu_list:
+            logger.warning("LLM 未返回 edu_list，已用本地档次名单兜底: %s",
+                           [(e["school"], e["level"]) for e in edu_list])
     if edu_list:
         undergrad_score = None  # 本科
         other_scores = []       # 硕士/博士

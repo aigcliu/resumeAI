@@ -1,23 +1,26 @@
-"""PaddleOCR-VL-1.5 云端版 API 调用封装
+"""PaddleOCR-VL 云端版 API 调用封装（异步 job 接口）
 
-严格按照 intelligentAnalysis.md 要求：
 - 支持 PDF/JPG/PNG 直接解析
 - DOCX 先转 PDF 再解析
-- URL + Token 鉴权
-- 失败重试（最多3次）
+- bearer Token 鉴权
+- 异步流程：提交 job -> 轮询状态 -> 下载 jsonl 结果 -> 提取 Markdown
+- 提交失败重试（最多3次），轮询带整体超时
 - 输出结构化 Markdown 文本
 """
 
-import base64
+import json
 import logging
+import os
 import time
 from pathlib import Path
 import requests
 
 logger = logging.getLogger("paddleocr_vl")
 
-MAX_RETRIES = 3
-RETRY_DELAY = 2  # 秒
+MAX_RETRIES = 3       # 提交 job 的重试次数（应对 503 队列满等临时故障）
+RETRY_DELAY = 5       # 提交重试基础间隔（秒），按次数递增
+POLL_INTERVAL = 5     # 轮询 job 状态间隔（秒）
+JOB_TIMEOUT = 300     # 单个 job 从提交到完成的最长等待（秒）
 
 
 def _convert_docx_to_pdf(docx_path: str) -> str:
@@ -47,78 +50,44 @@ def _convert_docx_to_pdf(docx_path: str) -> str:
     return docx_path
 
 
-def _file_to_base64(file_path: str) -> str:
-    """将文件转换为 base64 编码"""
-    with open(file_path, "rb") as f:
-        return base64.b64encode(f.read()).decode("ascii")
+def _extract_markdown_from_jsonl(jsonl_text: str) -> str:
+    """从 job 结果的 jsonl 文本中提取并拼接所有页的 Markdown。
 
-
-def _extract_markdown(data: dict) -> str:
-    """从 PaddleOCR API 响应中提取 Markdown 文本。
-
-    实际 API 响应结构:
-    {
-      "result": {
-        "layoutParsingResults": [
-          { "markdown": { "text": "页面1的Markdown..." } },
-          { "markdown": { "text": "页面2的Markdown..." } },
-        ]
-      }
-    }
+    每行是一个 JSON：{"result": {"layoutParsingResults": [{"markdown": {"text": "..."}}, ...]}}
     """
-    if not isinstance(data, dict):
-        return str(data)
-
-    result = data.get("result", data)
-
-    # 格式1: result.layoutParsingResults[*].markdown.text（实际格式）
-    if isinstance(result, dict) and "layoutParsingResults" in result:
-        pages = result["layoutParsingResults"]
-        texts = []
-        for page in pages:
-            md_obj = page.get("markdown", {})
-            if isinstance(md_obj, dict):
-                text = md_obj.get("text", "")
-            else:
-                text = str(md_obj)
+    texts = []
+    for line in jsonl_text.strip().split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            result = json.loads(line).get("result", {})
+        except json.JSONDecodeError:
+            continue
+        for res in result.get("layoutParsingResults", []):
+            md_obj = res.get("markdown", {})
+            text = md_obj.get("text", "") if isinstance(md_obj, dict) else str(md_obj)
             if text:
                 texts.append(text)
-        if texts:
-            return "\n\n".join(texts)
-
-    # 格式2: result 直接是 markdown 字符串
-    if isinstance(result, str):
-        return result
-
-    # 格式3: result.markdown / result.text
-    if isinstance(result, dict):
-        for key in ("markdown", "text", "content"):
-            val = result.get(key)
-            if isinstance(val, str) and val:
-                return val
-            if isinstance(val, dict) and "text" in val:
-                return val["text"]
-
-    # 格式4: result 是列表
-    if isinstance(result, list):
-        return "\n\n".join(str(item) for item in result)
-
-    logger.warning("无法识别 PaddleOCR 响应格式，返回原始JSON")
-    return str(data)[:5000]
+    return "\n\n".join(texts)
 
 
 def parse_resume_to_markdown(
     file_path: str,
     api_url: str,
     token: str,
+    model: str | None = None,
 ) -> str:
     """
-    调用 PaddleOCR-VL-1.5 云端版解析简历文件为 Markdown 文本。
+    调用 PaddleOCR-VL 云端版异步 job 接口解析简历文件为 Markdown 文本。
+
+    流程：提交 job -> 轮询状态直至 done -> 下载 jsonl 结果 -> 提取 Markdown。
 
     Args:
         file_path: 简历文件路径（PDF/DOCX/JPG/PNG）
-        api_url: PaddleOCR API URL
-        token: API Token
+        api_url: PaddleOCR job 接口 URL（如 https://paddleocr.aistudio-app.com/api/v2/ocr/jobs）
+        token: API Token（bearer 鉴权）
+        model: OCR 模型名，默认取 settings.PADDLE_OCR_MODEL
 
     Returns:
         解析后的 Markdown 文本
@@ -130,61 +99,46 @@ def parse_resume_to_markdown(
     if not path.exists():
         raise FileNotFoundError(f"文件不存在: {file_path}")
 
-    suffix = path.suffix.lower()
+    if model is None:
+        try:
+            from config import settings
+            model = settings.PADDLE_OCR_MODEL
+        except Exception:
+            model = "PaddleOCR-VL-1.6"
 
     # DOCX 先转 PDF
     actual_path = file_path
-    if suffix in (".docx", ".doc"):
+    if path.suffix.lower() in (".docx", ".doc"):
         actual_path = _convert_docx_to_pdf(file_path)
 
-    # 文件转 base64
-    file_b64 = _file_to_base64(actual_path)
-
-    # 确定文件类型: PDF=0, 图片=1（参考 ocr.py）
-    suffix_for_api = Path(actual_path).suffix.lower()
-    file_type = 1 if suffix_for_api in (".jpg", ".jpeg", ".png") else 0
-
-    # 构建请求（严格对齐 ocr.py 参考实现）
-    headers = {
-        "Authorization": f"token {token}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "markdownIgnoreLabels": [
-        "footer",
-        "footer_image",
-        "number",
-        "footnote",
-        "aside_text"
-    ],
-        "file": file_b64,
-        "fileType": file_type,
+    headers = {"Authorization": f"bearer {token}"}
+    optional_payload = {
         "useDocOrientationClassify": False,
         "useDocUnwarping": False,
         "useChartRecognition": False,
     }
+    data = {"model": model, "optionalPayload": json.dumps(optional_payload)}
 
-    # 重试机制
+    # 1) 提交 job（带重试，应对 503 队列满等临时故障）
+    job_id = None
     last_error = None
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            logger.info(f"PaddleOCR 调用第 {attempt} 次, 文件: {path.name}")
-            response = requests.post(api_url, json=payload, headers=headers, timeout=120)
-
-            if response.status_code == 200:
-                data = response.json()
-                return _extract_markdown(data)
-
-            elif response.status_code == 401:
+            logger.info(f"PaddleOCR 提交 job 第 {attempt} 次, 文件: {path.name}")
+            with open(actual_path, "rb") as f:
+                resp = requests.post(api_url, headers=headers, data=data,
+                                     files={"file": f}, timeout=60)
+            if resp.status_code == 200:
+                job_id = resp.json()["data"]["jobId"]
+                break
+            elif resp.status_code == 401:
                 raise RuntimeError("PaddleOCR Token 已过期或无效，请检查配置")
-
             else:
-                last_error = f"HTTP {response.status_code}: {response.text[:200]}"
-                logger.warning(f"PaddleOCR 调用失败 (第{attempt}次): {last_error}")
-
+                last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                logger.warning(f"PaddleOCR 提交失败 (第{attempt}次): {last_error}")
         except requests.exceptions.Timeout:
             last_error = "请求超时"
-            logger.warning(f"PaddleOCR 请求超时 (第{attempt}次)")
+            logger.warning(f"PaddleOCR 提交超时 (第{attempt}次)")
         except requests.exceptions.ConnectionError as e:
             last_error = f"连接错误: {e}"
             logger.warning(f"PaddleOCR 连接错误 (第{attempt}次): {e}")
@@ -192,4 +146,35 @@ def parse_resume_to_markdown(
         if attempt < MAX_RETRIES:
             time.sleep(RETRY_DELAY * attempt)
 
-    raise RuntimeError(f"PaddleOCR 调用失败（已重试{MAX_RETRIES}次）: {last_error}")
+    if not job_id:
+        raise RuntimeError(f"PaddleOCR 提交 job 失败（已重试{MAX_RETRIES}次）: {last_error}")
+
+    # 2) 轮询 job 状态直至完成（带整体超时）
+    logger.info(f"PaddleOCR job 已提交 jobId={job_id}，开始轮询")
+    jsonl_url = ""
+    deadline = time.time() + JOB_TIMEOUT
+    while time.time() < deadline:
+        rr = requests.get(f"{api_url}/{job_id}", headers=headers, timeout=30)
+        if rr.status_code != 200:
+            raise RuntimeError(f"PaddleOCR 查询 job 状态失败: HTTP {rr.status_code}: {rr.text[:200]}")
+        jd = rr.json()["data"]
+        state = jd.get("state")
+        if state in ("pending", "running"):
+            time.sleep(POLL_INTERVAL)
+            continue
+        if state == "done":
+            jsonl_url = jd["resultUrl"]["jsonUrl"]
+            break
+        if state == "failed":
+            raise RuntimeError(f"PaddleOCR job 处理失败: {jd.get('errorMsg', '未知原因')}")
+        raise RuntimeError(f"PaddleOCR job 返回未知状态: {state}")
+    else:
+        raise RuntimeError(f"PaddleOCR job 轮询超时（{JOB_TIMEOUT}s）未完成 jobId={job_id}")
+
+    # 3) 下载 jsonl 结果并提取 Markdown
+    jl = requests.get(jsonl_url, timeout=60)
+    jl.raise_for_status()
+    markdown = _extract_markdown_from_jsonl(jl.text)
+    if not markdown:
+        raise RuntimeError("PaddleOCR job 结果为空，未提取到 Markdown 文本")
+    return markdown

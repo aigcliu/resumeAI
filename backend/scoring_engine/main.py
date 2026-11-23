@@ -17,12 +17,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import settings
 from scoring_engine.paddleocr_vl_wrapper import parse_resume_to_markdown
-from scoring_engine.llm_api import extract_info_and_ability, calculate_job_match_score
+from scoring_engine.llm_api import extract_info_and_ability, calculate_job_match_score, extract_name_only
 
 logger = logging.getLogger("scoring_engine")
 
 # prompt 版本号：每次修改打分 prompt 时递增，用于追踪不同版本的打分质量
-SCORE_VERSION = "v2.1"  # v2.1: 5维度岗位匹配 + 多学历加权能力分
+SCORE_VERSION = "v2.2"  # v2.2: 收紧匹配分评分标准 + 综合分权重调整(能力0.7+匹配0.3) + depth权重提升
+
+# 直接解析文本的最小可用长度，低于此值视为解析失败（扫描版/图片版文档），改走 OCR
+_MIN_TEXT_LENGTH = 200
 
 
 def analyze_resume(
@@ -54,12 +57,22 @@ def analyze_resume(
 
     try:
         if not resume_markdown:
-            if ocr_url and ocr_token:
-                logger.info("调用 PaddleOCR 解析简历: %s", resume_path)
-                resume_markdown = parse_resume_to_markdown(resume_path, ocr_url, ocr_token)
-            else:
-                logger.warning("PaddleOCR 未配置，尝试直接提取文本")
+            suffix = Path(resume_path).suffix.lower()
+            # docx 是结构化文本，直接解析比 OCR 更快更准；解析结果过短时再回退到 OCR
+            if suffix == ".docx":
+                logger.info("直接解析 docx 文本: %s", resume_path)
                 resume_markdown = _fallback_text_extraction(resume_path)
+                if len(resume_markdown) < _MIN_TEXT_LENGTH:
+                    logger.warning("docx 直接解析仅得到 %d 字，回退到 PaddleOCR", len(resume_markdown))
+                    resume_markdown = ""
+
+            if not resume_markdown:
+                if ocr_url and ocr_token:
+                    logger.info("调用 PaddleOCR 解析简历: %s", resume_path)
+                    resume_markdown = parse_resume_to_markdown(resume_path, ocr_url, ocr_token)
+                else:
+                    logger.warning("PaddleOCR 未配置，尝试直接提取文本")
+                    resume_markdown = _fallback_text_extraction(resume_path)
 
         if not resume_markdown:
             logger.error("简历解析结果为空")
@@ -68,6 +81,15 @@ def analyze_resume(
         logger.info("调用LLM提取基础信息+计算能力得分 (model=%s)", model)
         info_ability = extract_info_and_ability(base_url, api_key, model, resume_markdown,
                                                 temperature, max_tokens, top_p)
+
+        # OCR 有时会漏掉页眉里的姓名，用本地直接提取的文本再补一次
+        if info_ability.get("name", "未知") in ("", "未知", None):
+            local_text = _fallback_text_extraction(resume_path)
+            if local_text.strip():
+                recovered = extract_name_only(base_url, api_key, model, local_text)
+                if recovered:
+                    logger.info("从本地文本补全姓名: %s", recovered)
+                    info_ability["name"] = recovered
 
         logger.info("调用LLM计算岗位匹配度 (model=%s)", model)
         match_result = calculate_job_match_score(base_url, api_key, model,
@@ -142,7 +164,16 @@ def _fallback_text_extraction(file_path: str) -> str:
         try:
             from docx import Document
             doc = Document(file_path)
-            return "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
+            blocks = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+            # 简历常用表格排版，段落里取不到内容，必须遍历表格单元格
+            for table in doc.tables:
+                for row in table.rows:
+                    cells = [c.text.strip().replace("\n", " ") for c in row.cells if c.text.strip()]
+                    # 同一行的合并单元格会重复出现，去重后再拼接
+                    deduped = list(dict.fromkeys(cells))
+                    if deduped:
+                        blocks.append(" | ".join(deduped))
+            return "\n\n".join(blocks)
         except Exception as e:
             logger.error("DOCX文本提取失败: %s", e)
             return ""
