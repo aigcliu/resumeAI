@@ -10,13 +10,16 @@ AI 驱动的简历自动收集、解析、评分与面试管理平台。
 
 ## 核心功能
 
-- **邮件自动拉取** -- 从 IMAP 邮箱自动抓取简历附件（PDF/DOCX/DOC/JPG/PNG），也可手动上传
-- **AI 简历解析** -- PaddleOCR 提取内容 + LLM 大模型智能评估（不配置 OCR 也能用，见下方说明）
+- **邮件自动拉取** -- 从 IMAP 邮箱自动抓取简历附件（PDF/DOCX/DOC/JPG/PNG，含 QQ 邮箱超大附件），也可手动上传
+- **AI 简历解析** -- PaddleOCR 提取内容 + LLM 大模型智能评估，支持配置备用模型自动切换（不配置 OCR 也能用，见下方说明）
 - **多维度打分** -- 能力评估（学历 + 加分项）+ 岗位匹配度（技术/经历/领域/深度/潜力 5 维度独立评分）
+- **两级组织架构** -- 团队 → 方向两级管理，团队经理、方向负责人分级管理岗位与成员（v2.0 新增）
 - **岗位管理** -- 创建岗位、设置 JD 和关注点，候选人自动匹配岗位，支持岗位授权给其他用户
-- **候选人管理** -- 状态流转（待筛选/通过/淘汰）、批量操作、手动导入简历、删除/改名、批量重新打分
-- **权限体系** -- 管理员 / Leader / 成员 / HR 四种角色，岗位级授权
+- **候选人管理** -- 状态流转（待筛选/通过/淘汰）、批量操作、评论、手动导入简历、删除/改名、批量重新打分
+- **候选人流转与查重** -- 同团队转岗位、跨团队转给其他经理；按姓名+学校、手机号/邮箱、简历编号识别重复投递（v2.0 新增）
+- **权限体系** -- 管理员 / 经理 / Leader / 成员 四级角色，岗位级授权，HR 权限按团队授予
 - **HR 工作台** -- 跨岗位候选人管理、Excel 面试进度导入、批量设置面试官、导出面试安排
+- **经理看板 & 面试看板** -- 经理查看团队数据并分配其他团队转来的候选人，Leader 跟踪本方向面试进度（v2.0 新增）
 - **数据分析** -- 候选人趋势、分布统计、AI 准确率分析、prompt 版本对比
 - **站内通知** -- 基于 SSE 的实时事件推送（新候选人入库、打分完成、重复提醒等）
 - **AI 反馈闭环** -- 人工评价 AI 打分准确性（准确/偏高/偏低），按 prompt 版本追踪改进效果
@@ -26,9 +29,9 @@ AI 驱动的简历自动收集、解析、评分与面试管理平台。
 | 层级 | 技术 |
 |------|------|
 | 前端 | Vue 3 + Element Plus + Pinia + Vite |
-| 后端 | Python FastAPI + SQLAlchemy + APScheduler |
+| 后端 | Python FastAPI + SQLAlchemy + Alembic + APScheduler |
 | AI 引擎 | PaddleOCR-VL + OpenAI 兼容协议（支持智谱/DeepSeek/通义千问/Claude/MiniMax 等任意大模型） |
-| 数据库 | SQLite（零配置，启动时自动迁移） |
+| 数据库 | SQLite（零配置，启动时通过 Alembic 自动迁移） |
 | 部署 | Docker Compose / 裸机部署均可 |
 
 ## 快速开始
@@ -140,6 +143,8 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --ssl-keyfile certs/key.pem --ssl-ce
 | 本地 Ollama | `http://localhost:11434/v1` | `llama3` |
 
 > 也可以配合 [ONE-API](https://github.com/songquanpeng/one-api) 等中转服务统一管理多个模型。
+>
+> 设置 `LLM_MODEL_FALLBACKS`（逗号分隔）后，主模型限流、超时或不可用时会依次尝试备用模型。
 
 ### OCR 配置（可选）
 
@@ -155,7 +160,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --ssl-keyfile certs/key.pem --ssl-ce
 如需启用 PaddleOCR：
 
 1. 访问 [PaddleOCR 官网](https://paddleocr.com/) 注册账号并申请 API Token
-2. 在 `.env` 中填写 `PADDLE_OCR_API_URL` 和 `PADDLE_OCR_TOKEN`
+2. 在 `.env` 中填写 `PADDLE_OCR_API_URL` 和 `PADDLE_OCR_TOKEN`，可通过 `PADDLE_OCR_MODEL` 指定模型版本（默认 `PaddleOCR-VL-1.6`）
 
 ### 邮箱配置（可选）
 
@@ -168,6 +173,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000 --ssl-keyfile certs/key.pem --ssl-ce
    - 登录 [QQ 邮箱](https://mail.qq.com) → 设置 → 账户 → POP3/IMAP/SMTP/Exchange/CardDAV/CalDAV 服务 → 开启 IMAP/SMTP 服务
    - 按提示生成授权码，将授权码填入 `IMAP_PASSWORD`（不是 QQ 密码）
 3. 其他邮箱（Gmail、Outlook 等）修改 `IMAP_HOST` 为对应服务器地址即可
+4. 可选：`EMAIL_FETCH_LOOKBACK_DAYS` 控制回溯拉取最近多少天的邮件（默认 30）；`RESUME_INBOX` 设置页面上提示给用户的投递邮箱（默认同 `IMAP_USER`）
 
 ### 打分引擎定制
 
@@ -186,28 +192,37 @@ resumeai/
 │   ├── database.py              # 数据库连接
 │   ├── auth.py                  # JWT 认证
 │   ├── dependencies.py          # 依赖注入
-│   ├── init_db.py               # 数据库初始化 & 自动迁移
+│   ├── init_db.py               # 数据库初始化（默认管理员）
 │   ├── batch_score.py           # 批量打分脚本
+│   ├── alembic.ini              # Alembic 配置
+│   ├── alembic/versions/        # 数据库迁移脚本（启动时自动执行）
+│   ├── middleware/
+│   │   └── response_wrapper.py  #   统一响应格式 {code, message, data}
 │   ├── routers/                 # API 路由
 │   │   ├── auth_router.py       #   认证 & 用户管理
+│   │   ├── org_router.py        #   组织架构（团队/方向/成员）
+│   │   ├── hr_permission_router.py # HR 权限授予/撤销
 │   │   ├── position_router.py   #   岗位管理
-│   │   ├── candidate_router.py  #   候选人管理
+│   │   ├── candidate_router.py  #   候选人管理 & 流转/查重
 │   │   ├── hr_router.py         #   HR 工作台
 │   │   ├── export_router.py     #   导出（ZIP/Excel）
 │   │   ├── notification_router.py #  站内通知
 │   │   └── system_router.py     #   系统管理 & 数据分析
 │   ├── scoring_engine/          # AI 打分引擎
 │   │   ├── main.py              #   打分入口
-│   │   ├── llm_api.py           #   LLM 调用封装
-│   │   ├── paddleocr_vl_wrapper.py #  OCR 封装
+│   │   ├── llm_api.py           #   LLM 调用封装（含备用模型切换）
+│   │   ├── paddleocr_vl_wrapper.py #  OCR 封装（异步 job 接口）
 │   │   └── school_config.json   #   学校档次配置（可自定义）
 │   ├── services/                # 业务服务
 │   │   ├── email_fetcher.py     #   邮件拉取 & AI 打分触发
 │   │   ├── scheduler.py         #   APScheduler 定时任务
 │   │   ├── event_bus.py         #   SSE 事件总线
+│   │   ├── notification_service.py # 通知发送
 │   │   └── position_matcher.py  #   岗位匹配
 │   ├── utils/
-│   │   └── city.py              #   城市提取工具
+│   │   ├── city.py              #   城市/姓名/简历编号提取
+│   │   ├── contact.py           #   手机号/邮箱提取（查重用）
+│   │   └── cache.py             #   TTL 缓存
 │   ├── tests/                   # 测试
 │   └── requirements.txt
 ├── frontend/
@@ -220,7 +235,12 @@ resumeai/
 │   │   │   ├── HrDashboardView.vue      # HR 工作台
 │   │   │   ├── AnalyticsView.vue        # 数据分析
 │   │   │   ├── AdminDashboardView.vue   # 管理面板
-│   │   │   └── AdminUserView.vue        # 用户管理
+│   │   │   ├── AdminUserView.vue        # 用户管理
+│   │   │   ├── OrgManageView.vue        # 组织管理（管理员）
+│   │   │   ├── HrPermissionView.vue     # HR 权限管理
+│   │   │   ├── ManagerDashboardView.vue # 经理数据看板 & 待分配候选人
+│   │   │   ├── ManagerUserView.vue      # 团队管理
+│   │   │   └── LeaderInterviewBoardView.vue # Leader 面试看板
 │   │   ├── components/          # 通用组件
 │   │   │   ├── AppHeader.vue    #   顶部导航栏
 │   │   │   └── ScoreBar.vue     #   分数条组件
@@ -249,12 +269,16 @@ resumeai/
 
 ## 角色权限
 
-| 角色 | 创建岗位 | 编辑岗位 | 导入简历 | 查看候选人 | 数据分析 | 用户管理 |
-|------|:---:|:---:|:---:|:---:|:---:|:---:|
-| 管理员 (admin) | ✅ | ✅ | ✅ | 全部 | ✅ | ✅ |
-| Leader | ✅ | 自己创建的 | 创建的+被授权的 | 创建的+被授权的 | ❌ | ❌ |
-| 成员 (member) | ❌ | ❌ | 被授权的 | 被授权的 | ❌ | ❌ |
-| HR | ❌ | ❌ | ❌ | 全部（跨岗位） | ❌ | ❌ |
+v2.0 起采用「团队 → 方向」两级组织架构，权限按层级继承：管理员 ⊃ 经理 ⊃ Leader ⊃ 成员。
+
+| 角色 | 管辖范围 | 创建岗位 | 编辑岗位 | 查看/筛选候选人 | 数据分析 | 用户与组织管理 |
+|------|------|:---:|:---:|:---:|:---:|:---:|
+| 管理员 (admin) | 全部团队 | ✅ | ✅ | 全部 | ✅ 全部 | 团队、经理、所有账号 |
+| 经理 (manager) | 本团队 | 本团队下 | 本团队下 | 本团队下 | ✅ 本团队 | 方向、方向负责人、创建 Leader/成员 |
+| Leader | 本方向 | 本方向下 | 本方向+被授权的 | 本方向+被授权的 | ❌ | 创建成员 |
+| 成员 (member) | 被授权的岗位 | ❌ | ❌ | 被授权的 | ❌ | ❌ |
+
+**HR 权限**：v2.0 不再有独立的 HR 角色。管理员和经理自动拥有管辖范围内的 HR 工作台权限；Leader 和成员可由管理员/经理按团队授予 HR 权限（「HR 权限管理」页面）。从 v1.x 升级时，原 HR 账号会自动转为成员并获得 HR 权限。
 
 ## 开发
 
